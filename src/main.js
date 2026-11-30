@@ -23,6 +23,7 @@ const settingsWindow = require('./settings-window');
 const makerWindow = require('./maker-window');
 const charPackage = require('./char-package');
 const askClaude = require('./ask');
+const orcaLink = require('./orca');
 
 const DEV = process.argv.includes('--dev');
 
@@ -604,10 +605,35 @@ const CLAUDE_QUIET_SEC = 20;
 const claudeSessions = new Map();
 const WAITING_TYPES = ['idle_prompt', 'agent_needs_input', 'elicitation_dialog', 'elicitation_url_dialog'];
 
-const busyCount = () => [...claudeSessions.values()].filter((s) => s.turnStart).length;
+const busyCount = () => [...claudeSessions.values()].filter((s) => s.turnStart).length + orcaBusy();
 
 function onClaudeEvent(ev, kind) {
   const sid = String(ev.session_id || '');
+  // Orca 안의 Claude 도 이 훅을 부른다 — Orca 현황이 같은 세션을 보고 있으면 훅 쪽은 생략한다 (두 번 알리지 않게)
+  if (kind === 'event' && orcaOn()) {
+    const a = orca.owns(ev._via, ev.cwd);
+    if (a) {
+      if (claudeSessions.delete(sid) || !orcaHookSkipped.has(sid)) {
+        console.log('[claude] Orca 세션이라 훅 알림 생략:', a.workspace || '', '·', a.title || '', ev.hook_event_name || '');
+      }
+      orcaHookSkipped.add(sid);
+      if (orcaHookSkipped.size > 200) orcaHookSkipped.clear();
+      // 훅만 아는 것은 Orca 세션 이름으로 넘긴다 — 오류(Orca 엔 오류 상태가 없다) · 허락 요청(Orca 는 늦게 · waiting 으로 보일 수 있다)
+      const t = ev.notification_type || '';
+      const kindOut = ev.hook_event_name === 'StopFailure' ? 'fail'
+        : ev.hook_event_name === 'Notification' && (t === 'permission_prompt' || (!t && /permission/i.test(String(ev.message || '')))) ? 'permission' : null;
+      if (kindOut) {
+        const osid = 'orca:' + a.orcaSessionId;
+        const project = orcaProject(a);
+        if (kindOut === 'permission') orcaHookAlertAt.set(a.orcaSessionId, Date.now());
+        console.log('[claude] Orca 세션의', kindOut, '은 훅으로 알림:', project);
+        toast('Orca · ' + project, kindOut === 'fail' ? '오류로 멈췄어 — 눌러서 Orca 로' : '허락이 필요해 — 눌러서 Orca 로', osid);
+        win?.webContents.send('pet:claude', { kind: kindOut, sid: osid, project, source: 'Orca', agent: ORCA_AGENT_NAME[a.agent] || a.agent || '',
+          busy: busyCount(), quiet: !settings.load().speakOnClaude });
+      }
+      return null;
+    }
+  }
   if (kind === 'window') {
     const s = claudeSessions.get(sid);
     if (s && ev.hwnd) { s.win = { pid: ev.pid, hwnd: String(ev.hwnd), name: ev.name }; s.winTries = 0; }
@@ -673,12 +699,13 @@ function onClaudeEvent(ev, kind) {
 /** 메뉴용 세션 목록 — 최근 소식 순 */
 function claudeSessionList() {
   const now = Date.now();
-  return [...claudeSessions.values()]
+  const hooks = [...claudeSessions.values()]
     .sort((a, b) => b.at - a.at)
     .map((s) => ({
       sid: s.sid, project: s.project, state: s.state, hasWindow: !!s.win,
       sec: Math.round((now - (s.state === 'working' && s.turnStart ? s.turnStart : s.at)) / 1000),
     }));
+  return orcaSessionList().concat(hooks);
 }
 
 /**
@@ -691,6 +718,7 @@ function claudeSessionList() {
  * gone(창이 닫힘) · flash(윈도우가 막아서 작업 표시줄에서 깜빡이게만 함)
  */
 function focusClaudeSession(sid) {
+  if (String(sid).startsWith('orca:') || String(sid).startsWith('orcaitem:')) return focusOrca(sid);
   if (!IS_WIN) return Promise.resolve({ ok: false });
   const s = claudeSessions.get(sid);
   console.log('[claude] 창 앞으로 요청:', sid.slice(0, 8), s ? s.project : '(세션 모름)', s && s.win ? s.win.name + ' ' + s.win.hwnd : '(창 모름)');
@@ -712,6 +740,174 @@ function focusClaudeSession(sid) {
         resolve({ ok: r === 'ok' || r === 'ok2', reason: r || 'error' });
       });
   });
+}
+
+// ── Orca 연동 (src/orca.js) ─────────────────────────────────
+/**
+ * Orca 의 에이전트 상태를 폴링해서 Claude 훅과 같은 알림 체계(pet:claude)로 보낸다.
+ * 세션 id 는 'orca:<orcaSessionId>', 봇 아이템은 'orcaitem:<uid>' — 누르면 focusOrca 로 간다.
+ *  working 으로        → start (조용히, 일하는 수만 센다)
+ *  working → done      → done (20초 미만은 quick — 말 안 함)
+ *  → blocked           → permission (허락 필요 — 커서로 달려온다)
+ *  → waiting           → waiting (입력 대기)
+ *  봇 아이템 Needs you → needs (결정할 것 — 커서로 달려온다, 할 일 카드 "결정할 것")
+ * 봇 홈 채팅(폴더 워크스페이스 · 이름이 봇 이름)은 설정 orcaBotHomes 로 끌 수 있다.
+ */
+const orcaOn = () => settings.load().orcaOn !== false;
+const orcaHookSkipped = new Set();          // 훅 알림을 생략한 Claude 세션 id (로그를 한 번만 남기려고)
+const orcaNeedsAt = new Map();              // 봇 채팅 id → Needs you 알림을 낸 시각 (같은 일을 두 번 알리지 않게)
+const orcaHookAlertAt = new Map();          // Orca 세션 id → 훅이 허락 요청을 알린 시각 (Orca 쪽 blocked · waiting 을 조용히)
+const ORCA_AGENT_NAME = { claude: '클로드', codex: '코덱스', antigravity: '안티그래비티', gemini: '제미나이', opencode: 'OpenCode' };
+
+function orcaIsBotHome(a) {
+  if (a.kind !== 'chat' || !String(a.worktreeId || '').startsWith('folder:')) return false;
+  const bots = orca.bots;
+  return !bots.length || bots.some((b) => b.name === a.workspace);       // 봇 목록을 아직 모르면 폴더 채팅은 봇 홈으로 본다
+}
+const orcaVisible = (a) => settings.load().orcaBotHomes !== false || !orcaIsBotHome(a);
+const orcaBusy = () => (orcaOn() && orca.running ? orca.agents.filter((a) => a.state === 'working' && orcaVisible(a)).length : 0);
+
+/** "워크스페이스 · 제목" — 봇 홈처럼 둘이 같으면 하나만 */
+function orcaProject(a) {
+  const ws = String(a.workspace || a.repo || '').trim();
+  let t = String(a.title || '').replace(/\s+/g, ' ').trim();
+  if (t.length > 40) t = t.slice(0, 39) + '…';
+  return !t || t === ws ? ws || 'Orca' : ws ? ws + ' · ' + t : t;
+}
+
+const orca = orcaLink.create({
+  // 시험용 (npm test) — 간격을 줄이고 Orca 데이터 폴더를 바꾼다. 평소엔 둘 다 없다
+  timing: process.env.DESKPET_TEST_ORCA_TIMING ? JSON.parse(process.env.DESKPET_TEST_ORCA_TIMING) : undefined,
+  dataDir: process.env.DESKPET_TEST_ORCA_DATA || undefined,
+  bin: process.env.DESKPET_TEST_ORCA_BIN || undefined,
+  log: (l) => console.log(l),
+  enabled: orcaOn,
+  idleSec: () => { try { return require('electron').powerMonitor.getSystemIdleTime(); } catch { return 0; } },
+  onAgents(changes, list, baseline) {
+    const busy = busyCount();
+    if (baseline === 'lost') {                  // Orca 가 꺼졌다 — 목록을 비웠으니 일하는 수만 다시 알린다
+      win?.webContents.send('pet:claude', { kind: 'end', quiet: true, busy });
+      return;
+    }
+    if (baseline) {
+      console.log('[orca] 에이전트 ' + list.length + '개 (일하는 중 ' + orcaBusy() + ')');
+      win?.webContents.send('pet:claude', { kind: busy ? 'start' : 'end', quiet: true, busy });
+      return;
+    }
+    const cfg = settings.load();
+    for (const c of changes) {
+      const a = c.agent;
+      const sid = 'orca:' + a.orcaSessionId;
+      console.log('[orca]', a.workspace || '', '·', a.title || '', ':', c.from || '(새로)', '→', c.to, c.sec != null ? c.sec + 's' : '');
+      if (c.to === 'gone' || !orcaVisible(a)) {
+        win?.webContents.send('pet:claude', { kind: 'end', sid, quiet: true, busy });
+        continue;
+      }
+      let kind = null;
+      if (c.to === 'working') kind = 'start';
+      else if (c.to === 'blocked') kind = 'permission';
+      else if (c.to === 'waiting') kind = 'waiting';
+      else if (c.to === 'done') kind = c.from === 'working' && !(c.sec != null && c.sec < CLAUDE_QUIET_SEC) ? 'done' : 'quick';
+      if (!kind) continue;
+      const out = { kind, sid, project: orcaProject(a), sec: c.sec, busy, source: 'Orca', agent: ORCA_AGENT_NAME[a.agent] || a.agent || '' };
+      // 봇이 방금 결정을 물었으면(Needs you 알림을 냈으면) 그 채팅의 끝남 · 대기는 조용히 — 같은 일이다
+      const needsAt = orcaNeedsAt.get(a.orcaSessionId) || 0;
+      if ((kind === 'done' || kind === 'waiting') && Date.now() - needsAt < 3 * 60e3) out.quiet = true;
+      // 훅이 먼저 허락 요청을 알렸으면(Orca 는 그걸 blocked 나 waiting 으로 늦게 보여 준다) 다시 울리지 않는다
+      const hookAt = orcaHookAlertAt.get(a.orcaSessionId) || 0;
+      if ((kind === 'permission' || kind === 'waiting') && Date.now() - hookAt < 30e3) {
+        win?.webContents.send('pet:claude', { kind: 'start', sid, quiet: true, busy });   // 일하는 수만
+        continue;
+      }
+      if (!cfg.speakOnClaude && kind !== 'start') out.quiet = true;
+      if (kind === 'permission') toast('Orca · ' + out.project, '허락이 필요해 — 눌러서 Orca 로', sid);
+      win?.webContents.send('pet:claude', out);
+    }
+  },
+  onNeeds(fresh, items) {
+    sendDecisions();
+    const cfg = settings.load();
+    for (const it of fresh.slice(0, 3)) {
+      console.log('[orca] Needs you:', it.bot, '#' + it.number, it.title);
+      const sid = 'orcaitem:' + it.uid;
+      if (it.chatId) orcaNeedsAt.set(it.chatId, Date.now());
+      toast('Orca · ' + it.bot, '결정이 필요해 — ' + it.title, sid);
+      win?.webContents.send('pet:claude', {
+        kind: 'needs', sid, project: it.bot, title: it.title, question: it.question, source: 'Orca',
+        supersede: it.chatId ? 'orca:' + it.chatId : '', busy: busyCount(), quiet: !cfg.speakOnClaude,
+      });
+    }
+  },
+});
+
+/** 할 일 카드 "결정할 것" — 지금 Needs you 인 봇 아이템 */
+function decisionsState() {
+  if (!orcaOn()) return [];
+  return orca.needs.map((x) => ({ sid: 'orcaitem:' + x.uid, bot: x.bot, number: x.number, title: x.title, question: x.question, at: x.at }));
+}
+const sendDecisions = () => win?.webContents.send('pet:decisions', decisionsState());
+
+/** 메뉴 "Claude 세션" 에 붙는 Orca 에이전트 — 손이 필요한 것 · 일하는 것 먼저 */
+function orcaSessionList() {
+  if (!orcaOn() || !orca.running) return [];
+  const now = Date.now();
+  const RANK = { blocked: 0, waiting: 1, working: 2, done: 3 };
+  return orca.agents.filter(orcaVisible)
+    .sort((a, b) => (RANK[a.state] ?? 4) - (RANK[b.state] ?? 4) || (b.updatedAt || 0) - (a.updatedAt || 0))
+    .map((a) => {
+      const id = a.orcaSessionId;
+      const from = a.state === 'working' ? orca.workStart(id) || orca.since(id) : a.updatedAt || orca.since(id);
+      return {
+        sid: 'orca:' + id, project: orcaProject(a), orca: true, hasWindow: true,
+        state: a.state === 'blocked' ? 'permission' : a.state,
+        sec: Math.max(0, Math.round((now - (from || now)) / 1000)),
+      };
+    });
+}
+
+/**
+ * Orca 안의 그 세션으로 — CLI 로 그 탭 · 워크스페이스를 고르고(orca.focus), Orca 창을 앞으로.
+ * 봇 아이템은 그 봇의 채팅으로 (아이템 자체를 여는 CLI 는 없다).
+ */
+async function focusOrca(sid) {
+  let id = null;
+  if (sid.startsWith('orcaitem:')) {
+    const it = orca.needs.find((x) => 'orcaitem:' + x.uid === sid);
+    id = it && it.chatId;
+  } else id = sid.slice(5);
+  let how = 'window';
+  if (id) {
+    try { how = (await orca.focus(id)).how; } catch (e) { console.error('[orca] 가기 실패:', e.message); }
+  }
+  const r = await raiseOrcaWindow();
+  console.log('[orca] 그 세션으로:', sid.slice(0, 20), how, r);
+  return { ok: r === 'ok' || r === 'ok2' || (!IS_WIN && how !== 'window'), reason: r === 'gone' ? 'noorca' : r, how };
+}
+
+/** Orca 창을 앞으로 — 훅 창 찾기와 같은 스크립트(deskpet-focus.ps1)를 프로세스 이름으로 */
+function raiseOrcaWindow() {
+  if (!IS_WIN) return Promise.resolve('skip');
+  const script = path.join(app.getPath('userData'), 'deskpet-focus.ps1');
+  try { fs.writeFileSync(script, psScripts.focusScript(), 'utf8'); } catch (e) { return Promise.resolve(e.message); }
+  const { execFile } = require('child_process');
+  return new Promise((resolve) => {
+    execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Proc', 'Orca'],
+      { windowsHide: true, timeout: 8000 }, (err, stdout) => resolve(String(stdout || '').trim() || (err && err.message) || 'error'));
+  });
+}
+
+function applyOrca() {
+  if (orcaOn()) orca.start();
+  else {
+    orca.stop();
+    sendDecisions();
+    win?.webContents.send('pet:claude', { kind: 'end', quiet: true, busy: busyCount() });
+  }
+}
+
+function orcaStatus() {
+  const cfg = settings.load();
+  return { on: cfg.orcaOn !== false, botHomes: cfg.orcaBotHomes !== false, found: !!orcaLink.findOrca(), live: orca.healthy() };
 }
 
 function claudeStatus() {
@@ -1106,10 +1302,13 @@ if (!app.requestSingleInstanceLock()) {
 
     // 외부에서 말을 시킬 수 있는 로컬 서버 (Claude Code 훅, 빌드 스크립트 등)
     notify.start(cfg.notifyPort, (msg) => {
+      // Orca 안에서 돈 Gemini 훅(orca 표식) — Orca 현황이 이미 알린다
+      if (msg.orca && orcaOn() && orca.healthy()) { console.log('[notify] Orca 세션이라 생략:', msg.source || '', msg.text); return; }
       console.log('[notify] say:', msg.mood, msg.source || '', msg.text);
       if (msg.source && msg.level === 'fail') toast(msg.source + ' 실패', msg.text);
       win?.webContents.send('pet:say', msg);
     }, onClaudeEvent, addFromOutside);
+    applyOrca();                                   // Orca 소식 (켜져 있으면 폴링 시작 — orca 가 없으면 조용히 쉰다)
 
     // 이미 연결돼 있으면 이 버전에 맞춰 다시 건다 — 스크립트 내용 · 포트 · 거는 이벤트가 바뀌었을 수 있다.
     // install 은 우리 훅만 걷어내고 다시 넣으므로 몇 번을 불러도 같다.
@@ -1256,6 +1455,7 @@ ipcMain.handle('claude:setSpeak', (_e, v) => {
 });
 ipcMain.handle('claude:sessions', () => claudeSessionList());
 ipcMain.handle('claude:focus', (_e, sid) => focusClaudeSession(sid));
+ipcMain.handle('orca:decisions', () => decisionsState());
 ipcMain.handle('settings:setCursorMode', (_e, m) =>
   settings.save({ cursorMode: ['chase', 'flee'].includes(m) ? m : 'none' }));
 // ── 할 일 · recap ────────────────────────────────────────────
@@ -1372,7 +1572,7 @@ ipcMain.handle('update:check', () => checkUpdate(true));
  */
 const FPS_PRESETS = ['light', 'normal', 'smooth'];
 const PREF_KEYS = ['sizeScale', 'tone', 'chatter', 'cursorMode', 'display', 'recap', 'toastOn', 'speakOnClaude',
-  'clipPaused', 'hotkeys', 'fps', 'gpu', 'updateCheck', 'askModel', 'groundOffset'];
+  'clipPaused', 'hotkeys', 'fps', 'gpu', 'updateCheck', 'askModel', 'groundOffset', 'orcaOn', 'orcaBotHomes'];
 
 function prefsState() {
   const cfg = settings.load();
@@ -1389,6 +1589,7 @@ function prefsState() {
     toast: cfg.toastOn !== false,
     claude: claudeStatus(),
     gemini: geminiStatus(),
+    orca: orcaStatus(),
     hotkeys: hotkeys(),
     hotkeyDefaults: HOTKEYS_DEFAULT,
     hotkeyFailed: hotkeyFailed,
@@ -1452,6 +1653,8 @@ ipcMain.handle('prefs:set', (_e, key, value) => {
     }
     case 'toast': settings.save({ toastOn: !!value }); break;
     case 'speak': settings.save({ speakOnClaude: !!value }); break;
+    case 'orcaOn': settings.save({ orcaOn: !!value }); applyOrca(); break;
+    case 'orcaBotHomes': settings.save({ orcaBotHomes: !!value }); win?.webContents.send('pet:claude', { kind: 'end', quiet: true, busy: busyCount() }); break;
     case 'clipPaused': settings.save({ clipPaused: !!value }); break;
     case 'gpu': settings.save({ gpu: ['on', 'off'].includes(value) ? value : 'auto' }); break;
     case 'updateCheck': settings.save({ updateCheck: !!value }); break;

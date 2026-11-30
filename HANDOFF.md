@@ -1,6 +1,6 @@
 # HANDOFF — 다음 세션에서 이어서 하기
 
-**작성 2026-09-30 · 갱신 2026-10-14(회사 PC 세션) · 버전 0.19.1**
+**작성 2026-09-30 · 갱신 2026-11-30(Orca 작업 에이전트) · 버전 0.21.0 (커밋 전)**
 
 집 PC ↔ 회사 PC 세션 사이 인수인계 문서다. 새 세션은 이 파일 → `README.md`(쓰는 법) → `docs/DEVELOPMENT.md`(개발 · 빌드 · 배포) → `docs/ROADMAP.md` 순으로 읽으면 된다.
 
@@ -21,6 +21,34 @@
 - v0.14 알림 카드(대화 말풍선과 구분) · 놓친 알림 배지 · 트레이 빨간 점 · 윈도우 토스트(허락 · 오류 · 기한 · 빌드 실패만)
 
 ## 2. 다음에 할 일
+
+### 2-000000. v0.21 Orca 연동 (2026-11-30, Orca 워크트리 `orca-integration` — **커밋 · 푸시 안 함, 오너 확인 대기**)
+오너가 Claude Code CLI 대신 Orca 를 주로 쓴다. 자세한 건 ROADMAP v0.21 · README "Orca 연동".
+
+| 무엇 | 파일 |
+|---|---|
+| 폴러 (agent list · bot list · bot item list, 한 줄 큐 · 타임아웃 · 백오프 · 기준선) · 그 세션으로 | `src/orca.js` (새 파일) |
+| 상태 → `pet:claude` (sid `orca:<id>` · `orcaitem:<uid>`), 메뉴 세션 목록, 중복 생략, 설정 `orcaOn` · `orcaBotHomes` | `src/main.js` "Orca 연동" 구역 |
+| 훅이 Orca 표식을 헤더로 (`X-Orca-Session` · `X-Orca-Terminal` · `X-Claude-Entry`) | `src/claude-hooks.js`, `src/notify-server.js` (`ev._via`) |
+| Gemini 훅 `orca` 표식 | `src/gemini-hooks.js` |
+| Orca 창 앞으로 (`-Proc Orca`) | `src/ps-scripts.js` |
+| needs 카드(분홍) · "↗ 눌러서 Orca 로" · 할 일 카드 "결정할 것" | `renderer/pet.js` · `ui.js` · `notes.js` · `style.css` · `settings.html` |
+
+- **중복 확인 결과**: Orca 안의 Claude(채팅 · 터미널 · 봇 홈 모두)가 `~/.claude/settings.json` 의 DeskPet 훅을 실제로 부른다 — deskpet.log 에
+  `[claude] 창 찾음: orca-integration Orca.exe` 등. 채팅 환경엔 `ORCA_AGENT_SESSION_ID` · `CLAUDE_CODE_ENTRYPOINT=orca` 가 있다.
+  터미널 에이전트엔 `ORCA_AGENT_SESSION_ID` 대신 `ORCA_PANE_KEY` 가 있다 (시험 터미널로 확인) → 훅이 `X-Orca-Pane` 을 넘기고 paneKey 로 짝짓는다.
+  훅 알림은 Orca 현황이 그 세션을 보고 있을 때만 생략. 단 **오류(StopFailure) · 허락 요청은 훅으로 알린다** (Orca 엔 오류 상태가 없고, 허락은 Orca 가 늦게 보여 준다) —
+  Orca 세션 이름 · `orca:` sid 로 내고, 30초 안에 Orca 쪽 blocked · waiting 이 오면 다시 울리지 않는다
+- 격리 하네스로 확인 (`DESKPET_USERDATA` · `USERPROFILE` 격리, 포트 45679): 폴링 · 메뉴 목록 · Needs you 카드 · "결정할 것" · 훅 생략 4가지(세션 id · cwd · 일반 · 모르는 id) · Gemini 생략 ·
+  그 세션으로 3가지(terminal switch · worktree activate · 창만) 모두 CLI 결과 ok. **실제 Orca 화면이 그 탭으로 바뀌었는지는 눈으로 못 봤다**
+- **비용**: CLI 한 번 = CPU 약 0.5초 · 150MB 잠깐 (Orca.exe 노드 모드). Orca DB 파일 바뀐 시각을 보고 부르게 해서 봇이 바쁠 때 1분에 약 6번(한 코어 5%), 조용할 때 1번쯤.
+  간격은 `src/orca.js` 의 `MIN_GAP`(12초) · `ITEM_GAP`(1분) · `maxGap`
+- 가짜 CLI 하네스(execFile 바꿔치기)로 확인: 20초 미만 조용 · blocked 주황 · waiting · 20초 이상 끝남 · 허락 뒤 이어서 끝나면 한 턴(35초) · Orca 꺼짐 → 목록 비움 · 다시 켜짐 → 조용한 기준선
+- **자동 시험 `npm test`** (2026-11-30) — `test/orca.test.js`(가짜 CLI 로 상태 바뀜 · Needs you · 그 세션으로 · owns · 꺼짐/백오프 · DB 파일 게이트),
+  `test/hooks.test.js`(훅 헤더 · 알림 서버 · 실제 PowerShell 훅), `test/e2e.test.js`(격리 앱을 띄워 끝까지 — 하네스 `test/e2e/app/main.js`). 12개, 약 20초.
+  PR 마다 `.github/workflows/test.yml`(windows-latest). 시험용 환경 변수 `DESKPET_TEST_ORCA_BIN` · `_DATA` · `_TIMING` 은 main.js 가 orca.js 에 넘긴다
+- 시험용 `DESKPET_ORCA_ALERT_EXISTING=1` — 켤 때 이미 있던 Needs you 도 알린다 (평소엔 카드에만 넣고 조용히)
+- **못 본 것**: Orca `blocked` 상태(허락 요청이 blocked 로 오는지), 실제 마우스로 카드 · 결정할 것 누르기, exe 빌드
 
 ### 2-00000. 클릭 먹통 추적 중 (2026-10-06, 원인 모름 — 커밋만, 버전 0.18.0 그대로)
 - 증상: 가끔 캐릭터 · 할 일 카드 · 배지 등 **모든 항목이 클릭 무반응**. 새로고침(트레이 → 캐릭터 → 지금 캐릭터 다시 고르기)하면 풀린다

@@ -39,7 +39,11 @@ npx electron . --start=cursor:chase   # 커서 놀이 바로 보기 (chase · fl
 npx electron . --character=kaltsit    # 특정 캐릭터로 실행
 npx electron . --shot=out.png,5000    # 창 내용만 PNG로 저장하고 종료
 npx electron . --hitbox               # 클릭 판정 영역을 화면에 표시
+npm test                              # 자동 시험 — 단위(test/*.test.js) + 격리한 앱 e2e (가짜 orca CLI, 임시 userData · 홈 · 빈 포트. 캐릭터 창이 10초쯤 뜬다)
 ```
+
+`npm test` 는 실행 중인 앱 · 실제 `~/.claude` · `~/.gemini` · Orca 화면을 건드리지 않는다 (PR 마다 `.github/workflows/test.yml` 이 윈도우에서 돌린다).
+e2e 임시 폴더를 남기려면 `E2E_KEEP=1 npm test`.
 
 `--shot` 은 화면 캡처가 아니라 **창 내용만** 찍는다. 다른 창(전체화면 게임 등)에
 가려져도 우리가 그린 것만 정확히 확인할 수 있다.

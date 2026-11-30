@@ -11,7 +11,7 @@
 /** 창 핸들을 받아 앞으로 가져온다. 결과를 ok | denied | gone 으로 찍는다 */
 function focusScript() {
   return [
-    'param([string]$Hwnd)',
+    'param([string]$Hwnd, [string]$Proc)',
     "Add-Type -TypeDefinition @'",
     'using System;',
     'using System.Runtime.InteropServices;',
@@ -30,6 +30,12 @@ function focusScript() {
     '  [DllImport("user32.dll")] public static extern bool FlashWindowEx(ref FLASHWINFO f);',
     '}',
     "'@",
+    '# -Proc Orca : the main window of that process (DeskPet uses it to bring Orca forward)',
+    'if ($Proc) {',
+    '  $pr = Get-Process -Name $Proc -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1',
+    "  if (-not $pr) { 'gone'; exit }",
+    '  $Hwnd = [string][int64]$pr.MainWindowHandle',
+    '}',
     '$h = [IntPtr][int64]$Hwnd',
     "if (-not [DeskPetWin]::IsWindow($h)) { 'gone'; exit }",
     'if ([DeskPetWin]::IsIconic($h)) { [void][DeskPetWin]::ShowWindow($h, 9) }',

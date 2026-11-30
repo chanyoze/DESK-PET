@@ -374,6 +374,30 @@ Relax / Sit / Sleep` 여섯 개뿐이라, 벽 타기는 `Move`를 재생할 수�
   개발 실행 한 번 잰 값 (전용 / 작업 집합 MB): 0장 231 / 501 · 1장 262 / 598 · 3장 269 / 608 · 6장 221 / 574 (프로세스는 계속 5개).
   묶기 전: 1장 253 / 595 · 3장 308 / 782 · 6장 327 / 1010 (프로세스 5 · 7 · 10개). 대신 어미 프로세스가 죽으면 메모 창이 다 같이 죽어서 다시 띄운다
 
+## ✅ v0.21 — Orca 연동 (2026-11-30, 커밋 전 — 오너 확인 대기)
+
+오너가 Claude Code CLI 대신 Orca(멀티 에이전트 IDE)를 주로 쓰게 돼서, Orca 소식을 같은 알림 체계로 받는다 (`src/orca.js`).
+
+| 무엇 | 어떻게 |
+|---|---|
+| A1 세션 현황 · 알림 | `orca agent list --json` — Orca DB 파일(`agent-session-domain.db`)이 바뀌었을 때만 (12초에 한 번까지), 안 바뀌어도 일하는 중 30초 · 아니면 60초 · 자리 비움 2분마다. working→done = 끝남(20초 미만 조용히), →blocked = 허락 필요(커서로 달려옴), →waiting = 입력 대기. 메뉴 "Claude 세션" 에 `워크스페이스 · 제목 · 작업 중 N분째` |
+| A2 그 세션으로 | 터미널 에이전트 `orca terminal switch` (paneKey = tabId:leafId 로 핸들 찾기), 저장소 워크트리 채팅 `orca worktree activate`, 그다음 Orca 창을 앞으로 (`deskpet-focus.ps1 -Proc Orca`) |
+| A3 Needs you | `orca bot list` → 봇마다 `orca bot item list --bot <이름> --status needs_you` — `bot-items.sqlite` 가 바뀌었을 때(1분에 한 번까지) · 봇 채팅이 멈춘 3초 뒤 · 안 바뀌어도 10분마다. 새로 생기면 커서로 달려와 질문 한 줄, 할 일 카드 맨 위 "결정할 것" |
+| 중복 방지 | Orca 안의 Claude 도 DeskPet 훅을 부른다 (로그로 확인 — 창 찾기가 `Orca.exe`). 훅이 `ORCA_AGENT_SESSION_ID` · `ORCA_TERMINAL_HANDLE` · `CLAUDE_CODE_ENTRYPOINT` 를 헤더로 넘기고, Orca 현황이 그 세션을 보고 있으면 훅 쪽은 생략. Gemini 훅도 `orca` 표식 |
+| 설정 | 설정 창 → 알림 "Orca 소식 받기" (`orcaOn`), "봇 홈 채팅도" (`orcaBotHomes` — 봇과의 대화 끝남 · 대기를 끈다. 결정할 것은 그대로) |
+
+### 여기서 배운 것
+- Orca 상태는 Claude 훅과 거의 같은 때 바뀐다 (Stop 14:37:50 ↔ done 14:37:51). 다만 `idle_prompt` 로는 waiting 이 되지 않고, waiting 은 질문 고르기 화면에서 봤다. **blocked 는 아직 실제로 못 봤다**
+- 봇 홈 채팅은 Claude 의 한 턴이 끝나도(Stop) Orca 에선 계속 working 일 수 있다 — 봇이 일을 이어 가는 동안. 그래서 훅 쪽 알림이 더 시끄럽다
+- 채팅 탭을 고르는 CLI 는 없다. 폴더 워크스페이스(봇 홈)는 `worktree activate` 도 안 된다 ("Folder workspaces cannot be activated from the CLI yet") → Orca 창만 앞으로. 봇 아이템을 바로 여는 CLI · 링크(`orca://`)도 없다
+- `orca bot item list` 는 봇 밖에서도 `--bot <이름>` 으로 읽힌다 (ORCA_* 환경 없이 확인). 한 번에 2~3초 걸려서 봇마다 차례로, 자주 부르지 않는다
+- **CLI 한 번이 비싸다** — `orca.exe` 가 `Orca.exe`(노드 모드)를 띄워 CPU 약 0.5초 · 작업 집합 150MB (5번 재서 516~547ms). 5초마다 부르면 한 코어의 10%.
+  그래서 Orca 가 상태를 적는 SQLite 파일의 바뀐 시각(stat, 2초마다)을 보고 바뀔 때만 부른다. 실측(봇이 바쁠 때 2분): 처음 9초 몰아서 6번 뒤 1분에 약 6번 ≈ 한 코어의 5%, 조용할 땐 1분에 1번쯤.
+  CLI 로 읽는 우리 자신은 그 파일을 바꾸지 않는다 (확인). 더 줄이려면 Orca 런타임(named pipe · 토큰)에 직접 붙어야 하는데 내부 규약이라 하지 않았다
+- 터미널 에이전트 환경엔 `ORCA_AGENT_SESSION_ID` 가 없고 `ORCA_PANE_KEY`(= agent list 의 paneKey) · `ORCA_TERMINAL_HANDLE` · `ORCA_WORKTREE_ID` 가 있다 → 훅이 `X-Orca-Pane` 도 넘긴다
+- Orca 런타임 정보가 없으면 CLI 는 0.9초 만에 `runtime_unavailable` 로 끝나고 Orca 를 띄우지 않는다
+- CLI 는 ORCA_* 환경 변수를 빼고 부른다 — DeskPet 이 Orca 터미널에서 켜졌을 때 에이전트로 오해받지 않게
+
 ## ⭐ 다음 큰 목표 — 가볍게 만들기 (메모리 · 용량)
 
 상시 켜 두는 앱이라 무게가 곧 불편함이다. **2026-10-01 회사 PC 기준선** (개인 빌드 0.14, 마리나 + 사마리):

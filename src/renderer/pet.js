@@ -775,6 +775,7 @@
     permission: ['허락이 필요하대', '이거 해도 되냐고 물어봐'],
     waiting: ['네 대답 기다리고 있어', '할 거 다 하고 기다리는 중이야'],
     noWindow: ['그 창은 못 찾겠어…', '어느 창인지 모르겠어'],
+    needs: ['네가 정해 줘야 할 게 있대', '결정해 줄 게 생겼어'],
   };
 
   /** 메뉴 세션 목록에 쓰는 상태 이름 */
@@ -808,7 +809,9 @@
     on(ev) {
       if (ev.kind === 'start' && !this.busy) this.busySince = performance.now();
       this.busy = ev.busy || 0;
-      if (ev.sid && ev.kind !== 'permission' && ev.kind !== 'waiting') inbox.resolve(ev.sid);
+      if (ev.sid && ev.kind !== 'permission' && ev.kind !== 'waiting' && ev.kind !== 'needs') inbox.resolve(ev.sid);
+      // Orca 봇이 결정을 물었으면 같은 채팅의 끝남 · 대기 카드는 이 카드로 갈음한다
+      if (ev.supersede) inbox.drop(ev.supersede);
       const p = pets[0];
       if (!p || !p.view || ev.quiet || ev.kind === 'start' || ev.kind === 'quick' || ev.kind === 'end') return;
       console.log('[claude] 반응:', ev.kind, ev.project || '', ev.sec != null ? ev.sec + 's' : '');
@@ -816,17 +819,18 @@
       recap.yieldTo(p);
       const sid = ev.sid || '';
       // 알림 카드 — 윗줄 출처 · 가운데 사실 · 아래 캐릭터 한마디 (대화 말풍선과 구분)
-      const card = (level, title, line) => ({ source: 'Claude', project: ev.project || '', level, title, line, at: Date.now() });
+      const card = (level, title, line) => ({ source: ev.source || 'Claude', project: ev.project || '', level, title, line, at: Date.now() });
+      const who = ev.agent || '클로드';         // Orca 에이전트는 코덱스 · 안티그래비티 … 도 있다
       const dur = ev.sec >= 60 ? ' · ' + Math.round(ev.sec / 60) + '분' : '';
       let msg = null;
       if (ev.kind === 'done') {
         const dozing = p.S.state === 'sleep';
         const kind = dozing ? 'sleepy' : ev.sec >= 300 ? 'long' : 'done';
         const line = this.line(p, kind, { m: Math.round(ev.sec / 60) });
-        msg = { text: line, mood: 'happy', ms: 9000, sid, card: card('done', '클로드 완료' + dur, line) };   // 자고 있었으면 깨면서 반응한다
+        msg = { text: line, mood: 'happy', ms: 9000, sid, card: card('done', who + ' 완료' + dur, line) };   // 자고 있었으면 깨면서 반응한다
       } else if (ev.kind === 'fail') {
         const line = this.line(p, 'fail');
-        msg = { text: line, mood: 'fail', ms: 12000, sid, card: card('fail', '클로드 오류로 멈춤', line) };
+        msg = { text: line, mood: 'fail', ms: 12000, sid, card: card('fail', who + ' 오류로 멈춤', line) };
       } else if (ev.kind === 'permission') {
         const line = this.line(p, 'permission');
         msg = { text: line, mood: 'alert', ms: 12000, quiet: true, sid, card: card('permission', '허락 필요', line) };
@@ -836,6 +840,14 @@
       } else if (ev.kind === 'waiting') {
         const line = this.line(p, 'waiting');
         msg = { text: line, ms: 10000, sid, card: card('waiting', '입력 기다림', line) };
+      } else if (ev.kind === 'needs') {
+        // Orca 봇 아이템이 Needs you — 아래 줄은 캐릭터 말 대신 봇의 질문 한 줄
+        const line = this.line(p, 'needs');
+        const q = String(ev.question || '');
+        msg = { text: line, mood: 'alert', ms: 14000, quiet: true, sid,
+          card: card('needs', '결정할 것 · ' + (ev.title || ''), q.length > 110 ? q.slice(0, 109) + '…' : q || line) };
+        if (cursor.seen) p.rushTo(cursor.x, 'pet', 8);
+        else if (p.S.state !== 'drag' && p.S.state !== 'fall') p.setState('pet', 2.2);
       }
       if (!msg) return;
       inbox.add(msg);
@@ -853,13 +865,14 @@
         nowindow: '그 세션 창을 아직 못 찾았어 — 그 터미널에서 한 번 더 대화하면 다시 찾아 볼게',
         gone: '그 창은 닫혔나 봐',
         flash: '윈도우가 막아서 못 가져왔어 — 작업 표시줄에서 깜빡이는 창이야',
+        noorca: 'Orca 창이 안 보여 — Orca 가 꺼져 있나 봐',
       }[r.reason] || '창으로 못 갔어 (' + r.reason + ')';
       p.say({ text: (r.reason === 'flash' ? '' : this.line(p, 'noWindow') + '\n') + why, ms: 6000, quiet: true });
     },
 
     /** 메뉴 항목 — 세션 목록 */
     menuItems(list) {
-      return list.slice(0, 6).map((s) => ({
+      return list.slice(0, 8).map((s) => ({
         label: (s.hasWindow ? '↗ ' : '') + (s.project || '(이름 없음)') + ' · ' + (SESSION_LABEL[s.state] || s.state) +
           ' ' + fmtAgo(s.sec) + (s.state === 'working' ? '째' : ' 전'),
         value: 'csess:' + s.sid,
@@ -935,7 +948,7 @@
    * 읽음: 그 카드 말풍선을 누르거나, 배지를 눌러 목록을 열면 전부.
    */
   const INBOX_MAX = 30;
-  const LEVEL_ICON = { done: '✓', permission: '!', waiting: '…', fail: '✕', due: '⏰', build: '⚙', info: '·' };
+  const LEVEL_ICON = { done: '✓', permission: '!', needs: '?', waiting: '…', fail: '✕', due: '⏰', build: '⚙', info: '·' };
 
   const inbox = {
     items: [],         // { id, at, card, sid, read }
@@ -954,6 +967,13 @@
     },
 
     /** 그 세션이 다시 움직였으면(시작 · 끝남 · 오류) 앞서 쌓인 허락 · 입력 대기는 해결된 것으로 */
+    /** 그 세션의 끝남 · 대기 카드를 목록에서 뺀다 (Orca 봇 결정 카드가 대신한다) */
+    drop(sid) {
+      const before = this.items.length;
+      this.items = this.items.filter((x) => !(x.sid === sid && x.card && (x.card.level === 'done' || x.card.level === 'waiting')));
+      if (this.items.length !== before) this.sync();
+    },
+
     resolve(sid) {
       let n = 0;
       for (const x of this.items) {
@@ -1176,8 +1196,9 @@
 
     // Claude Code — 연결 · 끊기는 설정 창에서. 여기는 세션으로 가기 · 놓친 알림만
     const cs = claudeState || {};
-    if (cs.connected && claudeSessions.length) {
-      sections.push({ title: 'Claude 세션 (눌러서 그 창으로)', items: claude.menuItems(claudeSessions) });
+    const shownSessions = claudeSessions.filter((x) => x.orca || cs.connected);
+    if (shownSessions.length) {
+      sections.push({ title: 'Claude 세션 (눌러서 그 창으로)', items: claude.menuItems(shownSessions) });
     }
     if (inbox.items.length) {
       sections.push({ items: [{ label: '최근 알림 보기' + (inbox.unread() ? ' (' + inbox.unread() + ')' : ''), value: 'act:inbox' }] });
@@ -1782,9 +1803,11 @@
       if (t) t.textContent = '받는 중… ' + pct + '%';
     });
     window.petAPI.onTodo((st) => { todoState = st; window.PetNotes.setTodo(st); });
+    window.petAPI.onDecisions((list) => window.PetNotes.setDecisions(list));
     window.petAPI.onRecap((r) => recap.on(r));
     todoState = await window.petAPI.todoGet();
     window.PetNotes.setTodo(todoState);
+    window.PetNotes.setDecisions(await window.petAPI.decisionsGet());
     window.addEventListener('resize', () => pets.forEach((p) => p.view && p.view.resize()));
     requestAnimationFrame(frame);
 

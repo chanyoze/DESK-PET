@@ -41,7 +41,7 @@
         this.el.textContent = msg.text;
       }
       this.el.dataset.mood = msg.mood || 'normal';
-      this.el.dataset.link = msg.sid ? '1' : '';     // Claude 세션 말풍선 — 누르면 그 터미널로
+      this.el.dataset.link = msg.sid ? (/^orca/.test(msg.sid) ? 'orca' : '1') : '';     // Claude 세션 말풍선 — 누르면 그 터미널로
       this.el.hidden = false;
 
       // 글이 길수록 오래 띄운다 (읽을 시간)
