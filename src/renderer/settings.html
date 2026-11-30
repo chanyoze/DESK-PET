@@ -257,6 +257,13 @@
             : el('button', { class: 'btn', onclick: async () => { st = await api.action('gemini-on'); render(); toast(st.gemini && st.gemini.connected ? '연결했어요' : '연결 완료'); } }, '연결하기'),
           el('span', { class: 'note' }, '세션 작업 완료 알림')));
       }
+      if (st.orca) {
+        const o = st.orca;
+        add(row('Orca 소식 받기', toggle(o.on, (v) => set('orcaOn', v)),
+          el('span', { class: 'badge' + (o.on && o.live ? ' ok' : '') }, !o.found ? 'orca 없음' : !o.on ? '꺼짐' : o.live ? '읽는 중' : 'Orca 꺼짐 · 쉬는 중'),
+          el('span', { class: 'note' }, '에이전트 끝남 · 허락 · 입력 대기 · 봇 결정할 것 (Needs you)')));
+        if (o.on) add(row('봇 홈 채팅도', toggle(o.botHomes, (v) => set('orcaBotHomes', v)), el('span', { class: 'note' }, '봇과 나누는 대화의 끝남 · 대기 (시끄러우면 끄기 — 결정할 것은 그대로)')));
+      }
 
       // 도구
       add(el('h2', {}, '도구'));

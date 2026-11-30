@@ -21,6 +21,7 @@
   let hidden = false;
   let todoCard = { x: null, y: null, collapsed: false, shown: true };
   let todo = { items: [] };
+  let decisions = [];        // Orca 봇 아이템 중 Needs you — { sid, bot, number, title, question, at }
   let drag = null;
   const els = new Map();     // id → element ('todo' = 할 일 카드)
 
@@ -50,6 +51,32 @@
   function setTodo(t) {
     todo = t || { items: [] };
     render();
+  }
+
+  /** Orca "결정할 것" — 메인이 Needs you 를 읽을 때마다 보낸다 */
+  function setDecisions(list) {
+    decisions = Array.isArray(list) ? list : [];
+    render();
+  }
+
+  /** 결정할 것 한 줄 — 누르면 Orca 의 그 봇 채팅으로 (아이템을 바로 여는 CLI 는 없다) */
+  function decisionRow(d) {
+    const row = document.createElement('div');
+    row.className = 'todo-item todo-decision';
+    row.title = '눌러서 Orca 로 — ' + d.bot + ' #' + d.number + (d.question ? ' — ' + d.question : '');
+    const main = document.createElement('div');
+    main.className = 'todo-text';
+    const t = document.createElement('div');
+    t.textContent = d.title;
+    main.appendChild(t);
+    const q = document.createElement('div');
+    q.className = 'todo-detail';
+    q.textContent = d.bot + (d.question ? ' · ' + d.question : '');
+    main.appendChild(q);
+    row.appendChild(main);
+    row.addEventListener('mousedown', (e) => e.stopPropagation());
+    row.addEventListener('click', () => api().claudeFocus(d.sid));
+    return row;
   }
 
   function setHidden(v) {
@@ -274,10 +301,18 @@
     if (!todoCard.collapsed) {
       const body = document.createElement('div');
       body.className = 'card-body todo-list';
+      // 오늘 보기 맨 위 — Orca 봇이 기다리는 결정
+      if (view === 0 && decisions.length) {
+        const h = document.createElement('div');
+        h.className = 'todo-group';
+        h.textContent = '결정할 것 ' + decisions.length;
+        body.appendChild(h);
+        decisions.forEach((d) => body.appendChild(decisionRow(d)));
+      }
       group(body, late.length ? '밀린 것 ' + late.length : null, late, (x) => parseInt(x.date.slice(5, 7), 10) + '/' + parseInt(x.date.slice(8), 10),
         late.length > 1 ? lateActs(late) : null);
       byCategory(body, shown, late.length > 0, view === 'repeat' ? ruleTag : null);
-      if (!late.length && !shown.length) {
+      if (!late.length && !shown.length && !(view === 0 && decisions.length)) {
         const empty = document.createElement('div');
         empty.className = 'todo-empty';
         empty.textContent = view === 'backlog' ? '기약 없는 일은 여기에 — + 로 추가'
@@ -372,5 +407,5 @@
     return { x: clamp(x - 110, stage.workLeft + 10, stage.workRight - 250), y: clamp(stage.ground - 320, stage.workTop + 10, stage.ground - 200) };
   }
 
-  window.PetNotes = { init, setStage, setData, setTodo, setHidden, hit, spotNear, addDefaults, get hidden() { return hidden; }, get todoShown() { return todoCard.shown !== false; } };
+  window.PetNotes = { init, setStage, setData, setTodo, setDecisions, setHidden, hit, spotNear, addDefaults, get hidden() { return hidden; }, get todoShown() { return todoCard.shown !== false; } };
 })();

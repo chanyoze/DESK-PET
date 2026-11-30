@@ -1,0 +1,26 @@
+name: Test (npm test)
+
+# PR 마다 자동 시험 — 단위(src/orca.js · 훅 · 알림 서버) + 격리한 앱을 실제로 띄우는 e2e (test/).
+# 가짜 orca CLI 를 쓰므로 Orca 가 없어도 된다. 훅 스크립트가 PowerShell 이라 윈도우에서 돈다.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm test

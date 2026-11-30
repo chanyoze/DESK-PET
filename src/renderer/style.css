@@ -345,6 +345,7 @@ body {
 
 .alert-card[data-level='done'] { --lv: #48bb78; }
 .alert-card[data-level='permission'] { --lv: #ed8936; }
+.alert-card[data-level='needs'] { --lv: #d53f8c; }
 .alert-card[data-level='waiting'] { --lv: #ecc94b; }
 .alert-card[data-level='fail'] { --lv: #f56565; }
 .alert-card[data-level='due'] { --lv: #4299e1; }
@@ -373,13 +374,19 @@ body {
   white-space: pre-wrap;
 }
 
-.bubble.alert-card[data-link='1'] {
+.bubble.alert-card[data-link='1'],
+.bubble.alert-card[data-link='orca'] {
   text-decoration: none;
   cursor: pointer;
 }
 
 .bubble.alert-card[data-link='1'] .ac-head::after {
   content: '  ↗ 눌러서 터미널로';
+  color: #6b7590;
+}
+
+.bubble.alert-card[data-link='orca'] .ac-head::after {
+  content: '  ↗ 눌러서 Orca 로';
   color: #6b7590;
 }
 
@@ -529,3 +536,8 @@ body {
 @keyframes redarc-spin {
   to { transform: rotate(540deg); }
 }
+
+/* 할 일 카드 — Orca 봇이 오너 결정을 기다리는 것 (Needs you) */
+.todo-decision { cursor: pointer; border-left: 3px solid #d53f8c; padding-left: 6px; margin: 2px 0 4px; }
+.todo-decision:hover { background: rgba(213, 63, 140, 0.08); }
+.todo-decision .todo-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

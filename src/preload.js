@@ -59,6 +59,9 @@ contextBridge.exposeInMainWorld('petAPI', {
   recapSetEvery: (m) => ipcRenderer.invoke('recap:setEvery', m),
   /** 파일이 바뀌면 새 할 일 목록 */
   onTodo: (cb) => ipcRenderer.on('pet:todo', (_e, s) => cb(s)),
+  /** Orca 봇 아이템 중 오너 결정을 기다리는 것 (Needs you) — 할 일 카드 '결정할 것' */
+  onDecisions: (cb) => ipcRenderer.on('pet:decisions', (_e, list) => cb(list)),
+  decisionsGet: () => ipcRenderer.invoke('orca:decisions'),
   /** recap 시각 { reason, open: [글], total, doneToday } */
   onRecap: (cb) => ipcRenderer.on('pet:recap', (_e, r) => cb(r)),
   // ── 할 일 카드 · 메모 ── (모두 { todoCard, hidden } 을 돌려준다. 메모는 한 장이 창 하나 — note-window.js)

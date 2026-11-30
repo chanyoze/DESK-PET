@@ -50,6 +50,7 @@ try {
     title: isFail ? '제미나이 오류' : '제미나이 완료',
     text: isFail ? '제미나이 작업 중 오류가 발생했어' : '제미나이 작업이 끝났어. 확인해 봐',
     project: project,
+    orca: !!process.env.ORCA_AGENT_SESSION_ID,   // Orca 안이면 앱이 Orca 현황과 겹치지 않게 본다
     ms: 9000
   });
 
