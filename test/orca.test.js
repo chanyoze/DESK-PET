@@ -26,8 +26,11 @@ const agent = (id, kind, state, extra = {}) => ({
 /** 가짜 CLI — 지금 상태(world)를 JSON 으로 돌려주고 받은 인자를 적어 둔다 */
 function fakeCli(world) {
   const calls = [];
-  const exec = (bin, args, opts, cb) => {
-    calls.push(args.slice(0, -1).join(' '));
+  const exec = (bin, args, opts, done) => {
+    const cmd = args.slice(0, -1).join(' ');
+    calls.push(cmd);
+    const cb = (...r) => { calls.push('끝 ' + cmd); done(...r); };
+    const slow = args[0] === 'bot' && args[1] === 'item' && world.slow;   // 봇 아이템 읽기가 오래 걸리는 척
     setTimeout(() => {
       if (world.missing) { const e = new Error('spawn ENOENT'); e.code = 'ENOENT'; return cb(e, '', ''); }
       if (world.off) return cb(new Error('exit 1'), JSON.stringify({ ok: false, error: { code: 'runtime_unavailable', message: 'off' } }), '');
@@ -43,7 +46,7 @@ function fakeCli(world) {
       if (args[0] === 'terminal' && args[1] === 'switch') return ok({});
       if (args[0] === 'worktree' && args[1] === 'activate') return ok({});
       return ok({});
-    }, 2);
+    }, slow || 2);
     return { kill() {} };
   };
   return { exec, calls };
@@ -55,11 +58,12 @@ const item = (bot, uid, title, q, chatId, eventId = 'e1') => ({
 
 function make(world, extra = {}) {
   const { exec, calls } = fakeCli(world);
-  const ev = { agents: [], needs: [], logs: [] };
+  const ev = { agents: [], needs: [], logs: [], lost: 0 };
   const o = orcaLink.create({
     exec, bin: 'fake-orca', timing: FAST, dataDir: path.join(os.tmpdir(), 'deskpet-test-no-orca-data'),
-    log: (l) => ev.logs.push(l), enabled: () => true, idleSec: () => 0,
+    log: (l) => ev.logs.push(l), idleSec: () => 0,
     onAgents: (changes, list, baseline) => ev.agents.push({ changes, list, baseline }),
+    onLost: () => ev.lost++,
     onNeeds: (fresh, items) => ev.needs.push({ fresh, items }),
     ...extra,
   });
@@ -110,7 +114,7 @@ test('Orca 꺼짐 — 목록을 비우고(lost) 로그는 한 줄, 늘려 가며
     await waitFor(() => ev.agents.length >= 1, 2000, '기준선');
     assert.ok(o.healthy());
     world.off = true;
-    await waitFor(() => ev.agents.some((x) => x.baseline === 'lost'), 2000, 'lost');
+    await waitFor(() => ev.lost === 1, 2000, 'lost');
     assert.equal(o.agents.length, 0);
     assert.equal(o.healthy(), false, '꺼진 동안은 훅 알림을 생략하지 않는다');
     const before = calls.filter((c) => c === 'agent list').length;
@@ -195,8 +199,44 @@ test('그 세션으로 — 터미널은 terminal switch, 저장소 채팅은 wor
   } finally { o.stop(); }
 });
 
+test('그 세션으로는 줄을 건너뛴다 — Needs you 회차가 도는 중에도 바로', async () => {
+  const world = { agents: [agent('c', 'chat', 'done')], bots: ['봇A', '봇B', '봇C'], items: [], slow: 300 };
+  const { o, calls } = make(world);
+  o.start();
+  try {
+    await waitFor(() => calls.includes('bot item list --bot 봇A --status needs_you'), 3000, 'Needs you 회차 시작');
+    assert.deepEqual(await o.focus('c'), { how: 'worktree' });
+    assert.ok(!calls.includes('끝 bot item list --bot 봇A --status needs_you'), '읽고 있던 봇 아이템이 끝나기 전에 갔다: ' + calls.join(' / '));
+  } finally { o.stop(); }
+});
+
+test('봇 홈 채팅이 멈추면 그 봇만 곧 다시 읽는다 (다른 봇의 결정할 것은 그대로)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpet-orca-data-'));
+  fs.writeFileSync(path.join(dir, 'bot-items.sqlite'), 'x');     // 그대로 둔다 → 전체 회차는 안전망(10분 × scale)에만
+  const home = agent('h', 'bothome', 'working', { kind: 'chat', workspace: '봇B' });
+  const world = { agents: [home], bots: ['봇A', '봇B'], items: [item('봇A', 'u1', 'A 결정', '?', 'x')] };
+  const { o, ev, calls } = make(world, { dataDir: dir });
+  const reads = (bot) => calls.filter((c) => c === 'bot item list --bot ' + bot + ' --status needs_you').length;
+  o.start();
+  try {
+    await waitFor(() => ev.needs.length >= 1, 3000, '첫 Needs you');
+    const a = reads('봇A');
+    const b = reads('봇B');
+    world.items.push(item('봇B', 'u2', 'B 결정', '이렇게 할까요?', 'h'));
+    world.agents = [{ ...home, state: 'done' }];
+    await waitFor(() => ev.needs.some((x) => x.fresh.some((f) => f.uid === 'u2')), 3000, '봇B 새 결정');
+    assert.equal(reads('봇B'), b + 1);
+    assert.equal(reads('봇A'), a, '봇A 는 다시 안 읽는다');
+    assert.deepEqual(o.needs.map((x) => x.uid).sort(), ['u1', 'u2'], '봇A 의 결정할 것은 남는다');
+  } finally { o.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('중복 판단(owns) — 세션 id · paneKey · 표식+워크트리 경로만, 표식 없는 경로나 꺼진 동안은 아니다', async () => {
-  const world = { agents: [agent('chat1', 'chat', 'working'), agent('term1', 'terminal', 'working'), agent('home1', 'bothome', 'done')], bots: [], items: [] };
+  const world = {
+    agents: [agent('chat1', 'chat', 'working'), agent('term1', 'terminal', 'working'), agent('home1', 'bothome', 'done'),
+      agent('dup1', 'chat', 'done', { worktreeId: 'repo1::C:/work/dup' }), agent('dup2', 'chat', 'done', { worktreeId: 'repo1::C:/work/dup' })],
+    bots: [], items: [],
+  };
   const { o, ev } = make(world);
   assert.equal(o.owns({ orcaSession: 'chat1' }, ''), null, '시작 전엔 아무것도 생략하지 않는다');
   o.start();
@@ -207,6 +247,7 @@ test('중복 판단(owns) — 세션 id · paneKey · 표식+워크트리 경로
     assert.equal(o.owns({ orcaPane: 'tab-term1:leaf-term1' }, 'C:/elsewhere').orcaSessionId, 'term1', '터미널은 paneKey');
     assert.equal(o.owns({ entry: 'orca' }, 'c:\\work\\term1\\').orcaSessionId, 'term1', '표식 + 같은 워크트리 경로');
     assert.equal(o.owns({}, 'C:/work/term1'), null, '표식이 없으면 경로가 같아도 생략하지 않는다');
+    assert.equal(o.owns({ entry: 'orca' }, 'C:/work/dup'), null, '같은 워크트리에 채팅이 둘이면 어느 것인지 모른다');
     assert.equal(o.owns({ orcaSession: 'unknown' }, 'C:/x'), null, '모르는 세션');
     world.off = true;
     await waitFor(() => !o.healthy(), 2000, '꺼짐');
@@ -218,16 +259,21 @@ test('Orca DB 파일이 그대로면 CLI 를 덜 부른다 (바뀌면 바로)', 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpet-orca-data-'));
   fs.writeFileSync(path.join(dir, 'agent-session-domain.db'), 'x');
   const world = { agents: [agent('a', 'chat', 'working')], bots: [], items: [] };
-  // 파일을 볼 때의 안전망 간격: 일하는 중 30초 × scale — 시험에선 길게 두고, 파일이 바뀔 때만 읽히는지 본다
-  const { o, calls } = make(world, { dataDir: dir, timing: { ...FAST, scale: 0.05 } });
+  // 파일을 볼 때의 안전망 간격: 일하는 중 3분 × scale(0.01) = 1.8초 — 그 전엔 파일이 바뀔 때만 읽힌다
+  const { o, calls } = make(world, { dataDir: dir });
   o.start();
   try {
     await waitFor(() => calls.includes('agent list'), 2000, '첫 읽기');
     const count = () => calls.filter((c) => c === 'agent list').length;
     const n = count();
     await sleep(500);
-    assert.equal(count(), n, '파일이 그대로면 안전망(1.5초) 전엔 다시 안 읽는다');
-    fs.writeFileSync(path.join(dir, 'agent-session-domain.db-wal'), 'y');
-    await waitFor(() => count() > n, 1000, '파일이 바뀐 뒤 읽기');
+    assert.equal(count(), n, '파일이 그대로면 안전망 전엔 다시 안 읽는다');
+    fs.writeFileSync(path.join(dir, 'agent-session-domain.db-wal'), 'y');            // 채팅 상태
+    await waitFor(() => count() > n, 1000, '채팅 DB 가 바뀐 뒤 읽기');
+    const m = count();
+    await sleep(100);
+    fs.mkdirSync(path.join(dir, 'agent-hooks'));
+    fs.writeFileSync(path.join(dir, 'agent-hooks', 'last-status.db-wal'), 'z');      // 터미널 에이전트 상태
+    await waitFor(() => count() > m, 1000, '터미널 상태 DB 가 바뀐 뒤 읽기');
   } finally { o.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

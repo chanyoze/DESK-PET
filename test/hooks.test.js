@@ -35,30 +35,46 @@ function post(port, p, body, headers = {}) {
   });
 }
 
-test('훅 스크립트가 Orca 표식을 헤더로 넘긴다', () => {
-  const s = claudeHooks.hookScript(45678);
-  for (const [env, header] of [['ORCA_AGENT_SESSION_ID', 'X-Orca-Session'], ['ORCA_PANE_KEY', 'X-Orca-Pane'], ['ORCA_TERMINAL_HANDLE', 'X-Orca-Terminal'], ['CLAUDE_CODE_ENTRYPOINT', 'X-Claude-Entry']]) {
-    assert.ok(s.includes('$env:' + env) && s.includes(header), env + ' → ' + header);
-  }
-  assert.ok(s.includes('$req.Headers.Add'));
-});
-
-test('Gemini 훅은 Orca 안이면 orca 표식을 싣는다', () => {
-  assert.ok(geminiHooks.hookScript(45678).includes('orca: !!process.env.ORCA_AGENT_SESSION_ID'));
-});
+/** 훅을 Orca 밖처럼 깨끗한 환경 + env 로 돌린다 (이 시험을 Orca 안에서 돌려도 섞이지 않게) */
+function runHook(file, args, env, body) {
+  const clean = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^ORCA_/i.test(k) && k !== 'CLAUDE_CODE_ENTRYPOINT') clean[k] = v;
+  return new Promise((resolve) => {
+    const p = execFile(file, args, { env: { ...clean, ...env }, windowsHide: true, timeout: 20000 }, resolve);
+    p.stdin.end(JSON.stringify(body));
+  });
+}
 
 test('알림 서버 — /claude 헤더가 ev._via 로, /say 의 orca 표식이 msg.orca 로', async () => {
   const { server, got, port } = await startServer();
   try {
     await post(port, '/claude', { session_id: 's1', hook_event_name: 'Stop', cwd: 'C:/x' }, { 'X-Orca-Session': 'orca-1', 'X-Orca-Pane': 'tab:leaf', 'X-Orca-Terminal': 'term_1', 'X-Claude-Entry': 'orca' });
     await post(port, '/claude', { session_id: 's2', hook_event_name: 'Stop', cwd: 'C:/y' });
-    await post(port, '/say', { text: '끝', source: 'Gemini', orca: true });
-    await post(port, '/say', { text: '끝', source: 'Gemini' });
+    await post(port, '/say', { text: '끝', source: 'Gemini', orca: { pane: 'tab:leaf' } });
+    await post(port, '/say', { text: '끝', source: 'Gemini', orca: true });     // 옛 훅 — 표식 없음으로 (알린다)
     assert.deepEqual(got.claude[0]._via, { orcaSession: 'orca-1', orcaTerminal: 'term_1', orcaPane: 'tab:leaf', entry: 'orca' });
     assert.deepEqual(got.claude[1]._via, { orcaSession: '', orcaTerminal: '', orcaPane: '', entry: '' });
-    assert.equal(got.say[0].orca, true);
+    assert.deepEqual(got.say[0].orca, { orcaSession: '', orcaPane: 'tab:leaf' });
     assert.equal(got.say[1].orca, undefined);
   } finally { server.close(); }
+});
+
+test('실제 Gemini 훅 스크립트(node)를 Orca 채팅 · 터미널 · 밖에서 돌리면 orca 표식이 그대로 온다', async () => {
+  const { server, got, port } = await startServer();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpet-gemini-hook-'));
+  const script = path.join(dir, 'hook.js');
+  fs.writeFileSync(script, geminiHooks.hookScript(port), 'utf8');
+  const run = (env, ws) => runHook(process.execPath, [script], env, { terminationReason: 'NO_TOOL_CALL', workspacePaths: [ws] });
+  try {
+    await run({ ORCA_AGENT_SESSION_ID: 'chat-1' }, 'C:/a');
+    await run({ ORCA_PANE_KEY: 'tab-9:leaf-9', ORCA_TERMINAL_HANDLE: 'term_9' }, 'C:/b');
+    await run({}, 'C:/c');
+    const by = (project) => got.say.find((m) => m.project === project);
+    assert.deepEqual(by('a').orca, { orcaSession: 'chat-1', orcaPane: '' });
+    assert.deepEqual(by('b').orca, { orcaSession: '', orcaPane: 'tab-9:leaf-9' });
+    assert.equal(by('c').orca, undefined);
+    assert.equal(by('c').source, 'Gemini');
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('실제 훅 스크립트(PowerShell)를 Orca 환경 변수로 돌리면 헤더가 온다', { skip: !IS_WIN && 'PowerShell 훅은 윈도우 전용' }, async () => {
@@ -66,12 +82,7 @@ test('실제 훅 스크립트(PowerShell)를 Orca 환경 변수로 돌리면 헤
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpet-hook-'));
   const script = path.join(dir, 'hook.ps1');
   fs.writeFileSync(script, claudeHooks.hookScript(port), 'utf8');
-  const run = (env, body) => new Promise((resolve) => {
-    const clean = {};
-    for (const [k, v] of Object.entries(process.env)) if (!/^ORCA_/i.test(k) && k !== 'CLAUDE_CODE_ENTRYPOINT') clean[k] = v;
-    const p = execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], { env: { ...clean, ...env }, windowsHide: true, timeout: 20000 }, resolve);
-    p.stdin.end(JSON.stringify(body));
-  });
+  const run = (env, body) => runHook('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script], env, body);
   try {
     await run({ ORCA_AGENT_SESSION_ID: 'chat-1', CLAUDE_CODE_ENTRYPOINT: 'orca' }, { session_id: 'h1', hook_event_name: 'UserPromptSubmit', cwd: 'C:/a' });
     await run({ ORCA_PANE_KEY: 'tab-9:leaf-9', ORCA_TERMINAL_HANDLE: 'term_9' }, { session_id: 'h2', hook_event_name: 'Stop', cwd: 'C:/b' });

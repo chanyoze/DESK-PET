@@ -107,7 +107,9 @@ app.whenReady().then(async () => {
     await post('/claude', { session_id: 'hook-orca', hook_event_name: 'UserPromptSubmit', cwd: 'C:/e2e/a4' }, { 'X-Orca-Session': 'a4', 'X-Claude-Entry': 'orca' });
     await post('/claude', { session_id: 'hook-plain', hook_event_name: 'UserPromptSubmit', cwd: 'C:/e2e/plain' });
     await post('/claude', { session_id: 'hook-pane', hook_event_name: 'Notification', notification_type: 'permission_prompt', cwd: 'C:/zzz' }, { 'X-Orca-Pane': 'tab-a3:leaf-a3', 'X-Orca-Terminal': 'term_a3' });
-    await post('/say', { text: 'gemini in orca', source: 'Gemini', level: 'done', orca: true });
+    await post('/say', { text: 'gemini in orca', source: 'Gemini', level: 'done', orca: { pane: 'tab-a3:leaf-a3' } });
+    await post('/say', { text: 'gemini not listed', source: 'Gemini', level: 'done', orca: { pane: 'tab-x:leaf-x' } });   // agy -p — Orca 목록에 없다
+    await post('/say', { text: 'gemini error', source: 'Gemini', level: 'fail', mood: 'alert', orca: { pane: 'tab-a3:leaf-a3' } });   // 오류는 Orca 세션이어도 알린다
     await sleep(300);
     note('hookSessions', (await sessions()).filter((x) => !x.orca).map((x) => x.sid));
 

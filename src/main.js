@@ -1,4 +1,4 @@
-const { app, BrowserWindow, screen, ipcMain, Tray, Menu, nativeImage, shell, Notification, dialog, globalShortcut } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, Tray, Menu, nativeImage, shell, Notification, dialog, globalShortcut, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -613,7 +613,9 @@ function onClaudeEvent(ev, kind) {
   if (kind === 'event' && orcaOn()) {
     const a = orca.owns(ev._via, ev.cwd);
     if (a) {
-      if (claudeSessions.delete(sid) || !orcaHookSkipped.has(sid)) {
+      const had = claudeSessions.delete(sid);    // Orca 첫 회차 전에 훅으로 세던 세션 — 일하는 수를 다시 알린다
+      if (had) win?.webContents.send('pet:claude', { kind: 'end', sid, quiet: true, busy: busyCount() });
+      if (had || !orcaHookSkipped.has(sid)) {
         console.log('[claude] Orca 세션이라 훅 알림 생략:', a.workspace || '', '·', a.title || '', ev.hook_event_name || '');
       }
       orcaHookSkipped.add(sid);
@@ -625,7 +627,7 @@ function onClaudeEvent(ev, kind) {
       if (kindOut) {
         const osid = 'orca:' + a.orcaSessionId;
         const project = orcaProject(a);
-        if (kindOut === 'permission') orcaHookAlertAt.set(a.orcaSessionId, Date.now());
+        if (kindOut === 'permission') markAt(orcaHookAlertAt, a.orcaSessionId);
         console.log('[claude] Orca 세션의', kindOut, '은 훅으로 알림:', project);
         toast('Orca · ' + project, kindOut === 'fail' ? '오류로 멈췄어 — 눌러서 Orca 로' : '허락이 필요해 — 눌러서 Orca 로', osid);
         win?.webContents.send('pet:claude', { kind: kindOut, sid: osid, project, source: 'Orca', agent: ORCA_AGENT_NAME[a.agent] || a.agent || '',
@@ -724,21 +726,20 @@ function focusClaudeSession(sid) {
   console.log('[claude] 창 앞으로 요청:', sid.slice(0, 8), s ? s.project : '(세션 모름)', s && s.win ? s.win.name + ' ' + s.win.hwnd : '(창 모름)');
   if (!s) return Promise.resolve({ ok: false, reason: 'nosession' });
   if (!s.win) return Promise.resolve({ ok: false, reason: 'nowindow' });
+  return runFocusScript(['-Hwnd', s.win.hwnd]).then((r) => {
+    console.log('[claude] 창 앞으로 결과:', s.project, r);
+    if (r === 'gone') s.win = null;       // 창이 닫혔으면 다음 훅 때 다시 찾는다
+    return { ok: r === 'ok' || r === 'ok2', reason: r };
+  });
+}
+
+/** 창 앞으로 스크립트(userData 의 deskpet-focus.ps1) — 결과 ok · ok2 · gone · flash …, 실패면 오류 글 */
+function runFocusScript(args) {
   const script = path.join(app.getPath('userData'), 'deskpet-focus.ps1');
-  try {
-    fs.writeFileSync(script, psScripts.focusScript(), 'utf8');
-  } catch (e) {
-    return Promise.resolve({ ok: false, reason: e.message });
-  }
-  const { execFile } = require('child_process');
+  try { fs.writeFileSync(script, psScripts.focusScript(), 'utf8'); } catch (e) { return Promise.resolve(e.message); }
   return new Promise((resolve) => {
-    execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Hwnd', s.win.hwnd],
-      { windowsHide: true, timeout: 8000 }, (err, stdout) => {
-        const r = String(stdout || '').trim();
-        console.log('[claude] 창 앞으로 결과:', s.project, r || (err && err.message));
-        if (r === 'gone') s.win = null;       // 창이 닫혔으면 다음 훅 때 다시 찾는다
-        resolve({ ok: r === 'ok' || r === 'ok2', reason: r || 'error' });
-      });
+    require('child_process').execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...args],
+      { windowsHide: true, timeout: 8000 }, (err, stdout) => resolve(String(stdout || '').trim() || (err && err.message) || 'error'));
   });
 }
 
@@ -757,6 +758,8 @@ const orcaOn = () => settings.load().orcaOn !== false;
 const orcaHookSkipped = new Set();          // 훅 알림을 생략한 Claude 세션 id (로그를 한 번만 남기려고)
 const orcaNeedsAt = new Map();              // 봇 채팅 id → Needs you 알림을 낸 시각 (같은 일을 두 번 알리지 않게)
 const orcaHookAlertAt = new Map();          // Orca 세션 id → 훅이 허락 요청을 알린 시각 (Orca 쪽 blocked · waiting 을 조용히)
+/** 시각을 적고, 쓸모가 끝난(3분 지난) 칸은 치운다 — 터미널 에이전트는 /clear 마다 새 id 라 쌓인다 */
+function markAt(map, id) { const now = Date.now(); for (const [k, t] of map) if (now - t > 3 * 60e3) map.delete(k); map.set(id, now); }
 const ORCA_AGENT_NAME = { claude: '클로드', codex: '코덱스', antigravity: '안티그래비티', gemini: '제미나이', opencode: 'OpenCode' };
 
 function orcaIsBotHome(a) {
@@ -781,14 +784,10 @@ const orca = orcaLink.create({
   dataDir: process.env.DESKPET_TEST_ORCA_DATA || undefined,
   bin: process.env.DESKPET_TEST_ORCA_BIN || undefined,
   log: (l) => console.log(l),
-  enabled: orcaOn,
-  idleSec: () => { try { return require('electron').powerMonitor.getSystemIdleTime(); } catch { return 0; } },
+  idleSec: () => powerMonitor.getSystemIdleTime(),
+  onLost: () => win?.webContents.send('pet:claude', { kind: 'end', quiet: true, busy: busyCount() }),   // 목록을 비웠으니 일하는 수만
   onAgents(changes, list, baseline) {
     const busy = busyCount();
-    if (baseline === 'lost') {                  // Orca 가 꺼졌다 — 목록을 비웠으니 일하는 수만 다시 알린다
-      win?.webContents.send('pet:claude', { kind: 'end', quiet: true, busy });
-      return;
-    }
     if (baseline) {
       console.log('[orca] 에이전트 ' + list.length + '개 (일하는 중 ' + orcaBusy() + ')');
       win?.webContents.send('pet:claude', { kind: busy ? 'start' : 'end', quiet: true, busy });
@@ -830,7 +829,7 @@ const orca = orcaLink.create({
     for (const it of fresh.slice(0, 3)) {
       console.log('[orca] Needs you:', it.bot, '#' + it.number, it.title);
       const sid = 'orcaitem:' + it.uid;
-      if (it.chatId) orcaNeedsAt.set(it.chatId, Date.now());
+      if (it.chatId) markAt(orcaNeedsAt, it.chatId);
       toast('Orca · ' + it.bot, '결정이 필요해 — ' + it.title, sid);
       win?.webContents.send('pet:claude', {
         kind: 'needs', sid, project: it.bot, title: it.title, question: it.question, source: 'Orca',
@@ -879,21 +878,9 @@ async function focusOrca(sid) {
   if (id) {
     try { how = (await orca.focus(id)).how; } catch (e) { console.error('[orca] 가기 실패:', e.message); }
   }
-  const r = await raiseOrcaWindow();
+  const r = IS_WIN ? await runFocusScript(['-Proc', 'Orca']) : 'skip';
   console.log('[orca] 그 세션으로:', sid.slice(0, 20), how, r);
   return { ok: r === 'ok' || r === 'ok2' || (!IS_WIN && how !== 'window'), reason: r === 'gone' ? 'noorca' : r, how };
-}
-
-/** Orca 창을 앞으로 — 훅 창 찾기와 같은 스크립트(deskpet-focus.ps1)를 프로세스 이름으로 */
-function raiseOrcaWindow() {
-  if (!IS_WIN) return Promise.resolve('skip');
-  const script = path.join(app.getPath('userData'), 'deskpet-focus.ps1');
-  try { fs.writeFileSync(script, psScripts.focusScript(), 'utf8'); } catch (e) { return Promise.resolve(e.message); }
-  const { execFile } = require('child_process');
-  return new Promise((resolve) => {
-    execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Proc', 'Orca'],
-      { windowsHide: true, timeout: 8000 }, (err, stdout) => resolve(String(stdout || '').trim() || (err && err.message) || 'error'));
-  });
 }
 
 function applyOrca() {
@@ -1302,8 +1289,8 @@ if (!app.requestSingleInstanceLock()) {
 
     // 외부에서 말을 시킬 수 있는 로컬 서버 (Claude Code 훅, 빌드 스크립트 등)
     notify.start(cfg.notifyPort, (msg) => {
-      // Orca 안에서 돈 Gemini 훅(orca 표식) — Orca 현황이 이미 알린다
-      if (msg.orca && orcaOn() && orca.healthy()) { console.log('[notify] Orca 세션이라 생략:', msg.source || '', msg.text); return; }
+      // Orca 안에서 돈 Gemini 훅 — Orca 현황이 그 세션을 보고 있으면 이미 알린다 (agy -p 처럼 목록에 안 뜨는 것 · 오류는 훅으로 — Orca 엔 오류 상태가 없다)
+      if (msg.orca && msg.level !== 'fail' && orcaOn() && orca.owns(msg.orca)) { console.log('[notify] Orca 세션이라 생략:', msg.source || '', msg.text); return; }
       console.log('[notify] say:', msg.mood, msg.source || '', msg.text);
       if (msg.source && msg.level === 'fail') toast(msg.source + ' 실패', msg.text);
       win?.webContents.send('pet:say', msg);
