@@ -17,6 +17,7 @@ const note = (k, v) => { results.samples[k] = v; };
 
 // ── 가짜 orca ─────────────────────────────────────────────
 let t0 = 0;
+let ready = false;      // 캐릭터가 뜬 뒤에야 시간표를 시작한다 (느린 CI 에서 렌더러보다 먼저 상태가 바뀌지 않게)
 const sec = () => (t0 ? (Date.now() - t0) / 1000 : 0);
 const ag = (id, kind, state, folder) => ({
   orcaSessionId: id, kind, agent: 'claude', state, hostId: 'local',
@@ -44,7 +45,7 @@ cp.execFile = function (file, args, opts, cb) {
   if (/fake-orca/i.test(String(file))) {
     const cmd = a.filter((x) => x !== '--json').join(' ');
     results.fake.push(cmd);
-    if (a[0] === 'agent' && !t0) t0 = Date.now();
+    if (a[0] === 'agent' && !t0 && ready) t0 = Date.now();
     let res = { ok: true, result: {} };
     if (a[0] === 'agent') {
       const l = agentsNow(sec());
@@ -91,7 +92,9 @@ app.whenReady().then(async () => {
   // 사람이 자리를 비웠는지에 따라 간격이 달라지지 않게 — 늘 '자리에 있음'
   try { require('electron').powerMonitor.getSystemIdleTime = () => 0; } catch (e) { results.errors.push('idle stub: ' + e.message); }
   try {
-    await until(() => petWin() && t0, 20000, '앱 · 첫 Orca 읽기');
+    await until(async () => petWin() && js(petWin(), '!!(window.__pets && window.__pets[0] && window.__pets[0].view)'), 20000, '캐릭터');
+    ready = true;
+    await until(() => t0, 10000, '첫 Orca 읽기');
     await atSec(4);
     note('sessions4', await sessions());
     note('decisions4', await js(petWin(), 'window.petAPI.decisionsGet()'));
