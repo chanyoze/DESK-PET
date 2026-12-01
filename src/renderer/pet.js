@@ -966,7 +966,6 @@
       this.sync();
     },
 
-    /** 그 세션이 다시 움직였으면(시작 · 끝남 · 오류) 앞서 쌓인 허락 · 입력 대기는 해결된 것으로 */
     /** 그 세션의 끝남 · 대기 카드를 목록에서 뺀다 (Orca 봇 결정 카드가 대신한다) */
     drop(sid) {
       const before = this.items.length;
@@ -974,6 +973,7 @@
       if (this.items.length !== before) this.sync();
     },
 
+    /** 그 세션이 다시 움직였으면(시작 · 끝남 · 오류) 앞서 쌓인 허락 · 입력 대기는 해결된 것으로 */
     resolve(sid) {
       let n = 0;
       for (const x of this.items) {

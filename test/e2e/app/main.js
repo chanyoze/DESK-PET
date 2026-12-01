@@ -17,6 +17,7 @@ const note = (k, v) => { results.samples[k] = v; };
 
 // ── 가짜 orca ─────────────────────────────────────────────
 let t0 = 0;
+let ready = false;      // 캐릭터가 뜬 뒤에야 시간표를 시작한다 (느린 CI 에서 렌더러보다 먼저 상태가 바뀌지 않게)
 const sec = () => (t0 ? (Date.now() - t0) / 1000 : 0);
 const ag = (id, kind, state, folder) => ({
   orcaSessionId: id, kind, agent: 'claude', state, hostId: 'local',
@@ -44,7 +45,7 @@ cp.execFile = function (file, args, opts, cb) {
   if (/fake-orca/i.test(String(file))) {
     const cmd = a.filter((x) => x !== '--json').join(' ');
     results.fake.push(cmd);
-    if (a[0] === 'agent' && !t0) t0 = Date.now();
+    if (a[0] === 'agent' && !t0 && ready) t0 = Date.now();
     let res = { ok: true, result: {} };
     if (a[0] === 'agent') {
       const l = agentsNow(sec());
@@ -91,7 +92,9 @@ app.whenReady().then(async () => {
   // 사람이 자리를 비웠는지에 따라 간격이 달라지지 않게 — 늘 '자리에 있음'
   try { require('electron').powerMonitor.getSystemIdleTime = () => 0; } catch (e) { results.errors.push('idle stub: ' + e.message); }
   try {
-    await until(() => petWin() && t0, 20000, '앱 · 첫 Orca 읽기');
+    await until(async () => petWin() && js(petWin(), '!!(window.__pets && window.__pets[0] && window.__pets[0].view)'), 20000, '캐릭터');
+    ready = true;
+    await until(() => t0, 10000, '첫 Orca 읽기');
     await atSec(4);
     note('sessions4', await sessions());
     note('decisions4', await js(petWin(), 'window.petAPI.decisionsGet()'));
@@ -107,7 +110,9 @@ app.whenReady().then(async () => {
     await post('/claude', { session_id: 'hook-orca', hook_event_name: 'UserPromptSubmit', cwd: 'C:/e2e/a4' }, { 'X-Orca-Session': 'a4', 'X-Claude-Entry': 'orca' });
     await post('/claude', { session_id: 'hook-plain', hook_event_name: 'UserPromptSubmit', cwd: 'C:/e2e/plain' });
     await post('/claude', { session_id: 'hook-pane', hook_event_name: 'Notification', notification_type: 'permission_prompt', cwd: 'C:/zzz' }, { 'X-Orca-Pane': 'tab-a3:leaf-a3', 'X-Orca-Terminal': 'term_a3' });
-    await post('/say', { text: 'gemini in orca', source: 'Gemini', level: 'done', orca: true });
+    await post('/say', { text: 'gemini in orca', source: 'Gemini', level: 'done', orca: { pane: 'tab-a3:leaf-a3' } });
+    await post('/say', { text: 'gemini not listed', source: 'Gemini', level: 'done', orca: { pane: 'tab-x:leaf-x' } });   // agy -p — Orca 목록에 없다
+    await post('/say', { text: 'gemini error', source: 'Gemini', level: 'fail', mood: 'alert', orca: { pane: 'tab-a3:leaf-a3' } });   // 오류는 Orca 세션이어도 알린다
     await sleep(300);
     note('hookSessions', (await sessions()).filter((x) => !x.orca).map((x) => x.sid));
 

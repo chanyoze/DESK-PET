@@ -90,7 +90,9 @@ test('격리 앱 — Orca 알림 · 메뉴 목록 · 결정할 것 · 그 세션
     assert.ok(has('Orca 세션이라 훅 알림 생략: ws-a4'), ctx);
     assert.deepEqual(r.samples.hookSessions, ['hook-plain'], '평범한 훅 세션만 목록에');
     assert.ok(has('Orca 세션의 permission 은 훅으로 알림: ws-a3'), ctx);
-    assert.ok(has('[notify] Orca 세션이라 생략: Gemini'), ctx);
+    assert.ok(has('[notify] Orca 세션이라 생략: Gemini gemini in orca'), ctx);
+    assert.ok(has('Gemini gemini not listed') && !has('생략: Gemini gemini not listed'), 'Orca 가 모르는 Gemini 는 알린다' + ctx);
+    assert.ok(has('say: alert Gemini gemini error'), 'Orca 세션의 Gemini 오류도 알린다' + ctx);
 
     // Orca 꺼짐 — 목록을 비우고 로그는 쉼 한 줄
     assert.equal(r.samples.sessionsOff.filter((x) => x.orca).length, 0, '꺼지면 Orca 목록 비움' + ctx);

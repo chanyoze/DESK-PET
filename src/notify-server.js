@@ -54,8 +54,10 @@ function start(port, onMessage, onClaude, onInbox) {
         }
         // Orca 안에서 돈 훅이면 표식이 붙어 온다 (claude-hooks.js) — 같은 일을 Orca 쪽과 두 번 알리지 않게
         const hd = (k) => String(req.headers[k] || '').slice(0, 200);
-        if (ev && typeof ev === 'object') ev._via = { orcaSession: hd('x-orca-session'), orcaTerminal: hd('x-orca-terminal'), orcaPane: hd('x-orca-pane'),entry: hd('x-claude-entry') };
-        const extra = onClaude ? onClaude(ev,url.pathname === '/claude-window' ? 'window' : 'event') : null;
+        if (ev && typeof ev === 'object') {
+          ev._via = { orcaSession: hd('x-orca-session'), orcaTerminal: hd('x-orca-terminal'), orcaPane: hd('x-orca-pane'), entry: hd('x-claude-entry') };
+        }
+        const extra = onClaude ? onClaude(ev, url.pathname === '/claude-window' ? 'window' : 'event') : null;
         res.end(JSON.stringify({ ok: true, ...(extra || {}) }));
       });
       return;
@@ -100,7 +102,8 @@ function start(port, onMessage, onClaude, onInbox) {
       if (e.level) msg.level = String(e.level).slice(0, 20);
       if (e.project) msg.project = String(e.project).slice(0, 60);
       if (e.line) msg.line = String(e.line).slice(0, 200);
-      if (e.orca === true) msg.orca = true;      // Orca 안에서 돈 훅 (gemini-hooks.js) — 앱이 겹치는지 본다
+      // Orca 안에서 돈 훅 (gemini-hooks.js) — 앱이 Orca 현황과 겹치는지 본다
+      if (e.orca && typeof e.orca === 'object') msg.orca = { orcaSession: String(e.orca.session || '').slice(0, 200), orcaPane: String(e.orca.pane || '').slice(0, 200) };
       onMessage(msg);
       res.end(JSON.stringify({ ok: true }));
     };

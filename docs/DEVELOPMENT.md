@@ -43,7 +43,7 @@ npm test                              # 자동 시험 — 단위(test/*.test.js)
 ```
 
 `npm test` 는 실행 중인 앱 · 실제 `~/.claude` · `~/.gemini` · Orca 화면을 건드리지 않는다 (PR 마다 `.github/workflows/test.yml` 이 윈도우에서 돌린다).
-e2e 임시 폴더를 남기려면 `E2E_KEEP=1 npm test`.
+e2e 임시 폴더를 남기려면 `E2E_KEEP=1 npm test`. 시험용 환경 변수 `DESKPET_TEST_ORCA_BIN` · `_DATA` · `_TIMING` 은 main.js 가 orca.js 에 넘긴다 (평소엔 없다).
 
 `--shot` 은 화면 캡처가 아니라 **창 내용만** 찍는다. 다른 창(전체화면 게임 등)에
 가려져도 우리가 그린 것만 정확히 확인할 수 있다.
