@@ -343,10 +343,8 @@ body {
   min-width: 170px;
 }
 
-.alert-card[data-level='done'] { --lv: #48bb78; }
 .alert-card[data-level='permission'] { --lv: #ed8936; }
 .alert-card[data-level='needs'] { --lv: #d53f8c; }
-.alert-card[data-level='waiting'] { --lv: #ecc94b; }
 .alert-card[data-level='fail'] { --lv: #f56565; }
 .alert-card[data-level='due'] { --lv: #4299e1; }
 .alert-card[data-level='build'] { --lv: #9f7aea; }
@@ -541,3 +539,4 @@ body {
 .todo-decision { cursor: pointer; border-left: 3px solid #d53f8c; padding-left: 6px; margin: 2px 0 4px; }
 .todo-decision:hover { background: rgba(213, 63, 140, 0.08); }
 .todo-decision .todo-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.todo-decision.quiet { border-left-color: #a0aec0; }

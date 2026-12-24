@@ -13,7 +13,6 @@
     .row { display: flex; align-items: center; gap: 10px; min-height: 34px; }
     .row > label.name { width: 112px; flex: none; color: #c3cce0; }
     .note { color: #7d869c; font-size: 11.5px; }
-    .warn { color: #ffb36b; font-size: 11.5px; }
     .spacer { flex: 1; }
     .seg { display: inline-flex; background: #0f121b; border: 1px solid #3a4058; border-radius: 8px; padding: 2px; }
     .seg button { border: 0; background: transparent; color: #a8b2c8; font: inherit; font-size: 12.5px; padding: 4px 11px; border-radius: 6px; cursor: pointer; }
@@ -33,12 +32,6 @@
       background: #0f121b; color: #e8ecf5; border: 1px solid #3a4058; border-radius: 6px;
       padding: 4px 6px; font: inherit; font-size: 12.5px; color-scheme: dark;
     }
-    .key {
-      min-width: 170px; padding: 5px 10px; background: #0f121b; border: 1px solid #3a4058; border-radius: 6px;
-      font-family: Consolas, monospace; font-size: 12.5px; cursor: pointer; outline: none;
-    }
-    .key.capturing { border-color: #5b7cfa; color: #8fa6ff; }
-    .key.off { color: #6b7590; }
     .badge { font-size: 11.5px; padding: 2px 8px; border-radius: 9px; background: #2f3549; color: #a8b2c8; }
     .badge.ok { background: rgba(64, 192, 87, .18); color: #8ce99a; }
     .chars { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 6px; }
@@ -62,7 +55,6 @@
     const api = window.prefsAPI;
     let st = null;
     let chars = [];           // 캐릭터 관리 목록
-    let capturing = null;     // 단축키를 새로 받는 중인 탭
 
     const el = (tag, attrs, ...kids) => {
       const e = document.createElement(tag);
@@ -95,49 +87,6 @@
       i.addEventListener('change', () => onChange(i.checked));
       return el('label', { class: 'tg' }, i, el('span'));
     };
-
-    // ── 단축키 ──
-    const accLabel = (acc) => (acc ? acc.replace('CommandOrControl', 'Ctrl').replace('Super', 'Win') : '끔');
-    const CODE = { Space: 'Space', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']', Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Enter: 'Enter', Tab: 'Tab', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown', Insert: 'Insert' };
-    function keyOf(e) {
-      let m = /^Key([A-Z])$/.exec(e.code);
-      if (m) return m[1];
-      m = /^Digit(\d)$/.exec(e.code);
-      if (m) return m[1];
-      if (/^F\d{1,2}$/.test(e.code)) return e.code;
-      return CODE[e.code] || null;
-    }
-    function startCapture(tab) {
-      capturing = tab;
-      api.action('hk-pause');
-      render();
-    }
-    function endCapture() {
-      capturing = null;
-      api.action('hk-resume').then((s) => { st = s; render(); });
-    }
-    window.addEventListener('keydown', (e) => {
-      if (!capturing) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();          // 아래 Esc = 창 닫기 로 넘어가지 않게
-      if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
-      const tab = capturing;
-      if (e.key === 'Escape') { endCapture(); return; }
-      const noMod = !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
-      if (noMod && (e.key === 'Backspace' || e.key === 'Delete')) {
-        capturing = null;
-        set('hotkey', { tab, acc: '' }, '단축키를 껐어요');
-        return;
-      }
-      const k = keyOf(e);
-      if (!k) { toast('그 키는 쓸 수 없어요 — 글자 · 숫자 · F키 · Space 등'); return; }
-      if (noMod || (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey)) { toast('Ctrl · Alt · Win 중 하나와 같이 눌러 주세요'); return; }
-      const acc = [e.ctrlKey && 'CommandOrControl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Super', k].filter(Boolean).join('+');
-      capturing = null;
-      set('hotkey', { tab, acc }).then(() => {
-        toast((st.hotkeyFailed || []).includes(acc) ? '다른 프로그램이 쓰고 있어서 못 잡았어요' : accLabel(acc) + ' 로 바꿨어요');
-      });
-    }, true);
 
     function render() {
       if (!st) return;
@@ -245,8 +194,7 @@
           c.connected
             ? el('button', { class: 'btn danger', onclick: async () => { st = await api.action('claude-off'); render(); toast('연결을 끊었어요'); } }, '연결 끊기')
             : el('button', { class: 'btn', onclick: async () => { st = await api.action('claude-on'); render(); toast(st.claude.connected ? '연결했어요' : '연결 못 했어요'); } }, c.legacy ? '연결하기 (예전 훅 바꾸기)' : '연결하기'),
-          el('span', { class: 'note' }, '끝남 · 허락 요청 알림')));
-        if (c.connected) add(row('Claude 소식 말하기', toggle(c.speak, (v) => set('speak', v))));
+          el('span', { class: 'note' }, '허락 요청 · 오류 알림')));
       }
       if (st.gemini) {
         const g = st.gemini;
@@ -255,33 +203,14 @@
           g.connected
             ? el('button', { class: 'btn danger', onclick: async () => { st = await api.action('gemini-off'); render(); toast('연결을 끊었어요'); } }, '연결 끊기')
             : el('button', { class: 'btn', onclick: async () => { st = await api.action('gemini-on'); render(); toast(st.gemini && st.gemini.connected ? '연결했어요' : '연결 완료'); } }, '연결하기'),
-          el('span', { class: 'note' }, '세션 작업 완료 알림')));
+          el('span', { class: 'note' }, '오류 알림')));
       }
       if (st.orca) {
         const o = st.orca;
         add(row('Orca 소식 받기', toggle(o.on, (v) => set('orcaOn', v)),
           el('span', { class: 'badge' + (o.on && o.live ? ' ok' : '') }, !o.found ? 'orca 없음' : !o.on ? '꺼짐' : o.live ? '읽는 중' : 'Orca 꺼짐 · 쉬는 중'),
-          el('span', { class: 'note' }, '에이전트 끝남 · 허락 · 입력 대기 · 봇 결정할 것 (Needs you)')));
-        if (o.on) add(row('봇 홈 채팅도', toggle(o.botHomes, (v) => set('orcaBotHomes', v)), el('span', { class: 'note' }, '봇과 나누는 대화의 끝남 · 대기 (시끄러우면 끄기 — 결정할 것은 그대로)')));
+          el('span', { class: 'note' }, '허락 · 봇 결정할 것 (Needs you) 알림, 할 일 카드에 봇 아이템')));
       }
-
-      // 도구
-      add(el('h2', {}, '도구'));
-      for (const [tab, name] of [['memo', '빠른 메모'], ['clip', '클립보드 기록'], ['links', '바로가기'], ['ask', 'Claude 물어보기']]) {
-        const acc = st.hotkeys[tab];
-        const on = capturing === tab;
-        const failed = acc && (st.hotkeyFailed || []).includes(acc);
-        add(row(name,
-          el('div', { class: 'key' + (on ? ' capturing' : '') + (!acc ? ' off' : ''), tabindex: 0, title: '눌러서 새 단축키 입력', onclick: () => (on ? endCapture() : startCapture(tab)) },
-            on ? '새 키를 누르세요… (Esc 취소 · Del 끄기)' : accLabel(acc)),
-          acc !== st.hotkeyDefaults[tab] ? el('button', { class: 'btn', onclick: () => set('hotkey', { tab, reset: true }, '기본값으로 돌렸어요') }, '기본값') : null,
-          failed ? el('span', { class: 'warn' }, '다른 프로그램이 쓰는 중') : null));
-      }
-      add(row('클립보드 기록', toggle(!st.clipPaused, (v) => set('clipPaused', !v, v ? '다시 기록해요' : '기록을 멈췄어요')),
-        el('span', { class: 'note' }, '기록은 끄면 사라지고 📌 고정만 남아요')));
-
-      add(row('물어보기 모델', seg([['', '기본'], ['sonnet', '빠르게 (Sonnet)'], ['haiku', '가장 빠르게 (Haiku)']], st.askModel || '', (v) => set('askModel', v)),
-        el('span', { class: 'note' }, '이 PC 의 Claude Code 로 물어봐요 (구독 사용량)')));
 
       // 성능
       add(el('h2', {}, '성능'));
@@ -321,10 +250,9 @@
     });
     const reload = () => Promise.all([api.get(), api.charsList()]).then(([s, c]) => { st = s; chars = c; render(); });
     reload();
-    api.onChanged(() => { if (!capturing) reload(); });
-    window.addEventListener('focus', () => { if (!capturing) reload(); });   // 만들기 창에서 저장하고 돌아왔을 때
-    window.addEventListener('beforeunload', () => { if (capturing) api.action('hk-resume'); });
-    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !capturing) window.close(); });
+    api.onChanged(() => reload());
+    window.addEventListener('focus', () => reload());   // 만들기 창에서 저장하고 돌아왔을 때
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape') window.close(); });
   </script>
 </body>
 </html>

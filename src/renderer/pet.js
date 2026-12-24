@@ -762,18 +762,13 @@
    * 말은 주인공이 한다. 앞에 [프로젝트 폴더 이름] 을 붙여서 세션이 여럿이어도 구분되게 하고,
    * 말풍선을 누르면 그 세션의 터미널 창으로 간다.
    *
+   * 말하는 건 손이 필요한 것만 — 허락 필요 · 오류 · Orca 결정할 것 (끝남 · 입력 대기는 일하는 수 · 메뉴 현황에만).
    * 대사는 매니페스트의 claude 로 캐릭터마다 덮어쓸 수 있다:
-   *   "claude": { "done": [...], "long": [...], "sleepy": [...], "fail": [...], "permission": [...],
-   *               "waiting": [...], "noWindow": [...] }
-   * long 은 5분 넘게 걸린 작업 — {m} 이 걸린 분으로 바뀐다. sleepy 는 기다리다 졸던 중에 끝났을 때.
+   *   "claude": { "fail": [...], "permission": [...], "needs": [...], "noWindow": [...] }
    */
   const CLAUDE_LINES = {
-    done: ['끝났어. 확인해 봐', '다 됐어!', '작업 끝났어'],
-    long: ['{m}분 걸렸는데, 끝났어', '오래 걸렸다… 끝났어 ({m}분)'],
-    sleepy: ['음냐… 어? 끝났대!', '안 잤어! …끝났대'],
     fail: ['멈췄어… 오류가 났나 봐', '중간에 끊겼어. 한번 봐 줘'],
     permission: ['허락이 필요하대', '이거 해도 되냐고 물어봐'],
-    waiting: ['네 대답 기다리고 있어', '할 거 다 하고 기다리는 중이야'],
     noWindow: ['그 창은 못 찾겠어…', '어느 창인지 모르겠어'],
     needs: ['네가 정해 줘야 할 게 있대', '결정해 줄 게 생겼어'],
   };
@@ -798,22 +793,18 @@
       return this.working() ? (performance.now() - this.busySince) / 1000 : 0;
     },
 
-    line(p, kind, vars) {
+    line(p, kind) {
       const own = p.character && p.character.claude && p.character.claude[kind];
       const pool = own && own.length ? own : CLAUDE_LINES[kind];
-      let t = pool[Math.floor(Math.random() * pool.length)];
-      for (const [k, v] of Object.entries(vars || {})) t = t.split('{' + k + '}').join(v);
-      return t;
+      return pool[Math.floor(Math.random() * pool.length)];
     },
 
     on(ev) {
       if (ev.kind === 'start' && !this.busy) this.busySince = performance.now();
       this.busy = ev.busy || 0;
       if (ev.sid && ev.kind !== 'permission' && ev.kind !== 'waiting' && ev.kind !== 'needs') inbox.resolve(ev.sid);
-      // Orca 봇이 결정을 물었으면 같은 채팅의 끝남 · 대기 카드는 이 카드로 갈음한다
-      if (ev.supersede) inbox.drop(ev.supersede);
       const p = pets[0];
-      if (!p || !p.view || ev.quiet || ev.kind === 'start' || ev.kind === 'quick' || ev.kind === 'end') return;
+      if (!p || !p.view || ev.quiet || !['fail', 'permission', 'needs'].includes(ev.kind)) return;
       console.log('[claude] 반응:', ev.kind, ev.project || '', ev.sec != null ? ev.sec + 's' : '');
 
       recap.yieldTo(p);
@@ -821,14 +812,8 @@
       // 알림 카드 — 윗줄 출처 · 가운데 사실 · 아래 캐릭터 한마디 (대화 말풍선과 구분)
       const card = (level, title, line) => ({ source: ev.source || 'Claude', project: ev.project || '', level, title, line, at: Date.now() });
       const who = ev.agent || '클로드';         // Orca 에이전트는 코덱스 · 안티그래비티 … 도 있다
-      const dur = ev.sec >= 60 ? ' · ' + Math.round(ev.sec / 60) + '분' : '';
       let msg = null;
-      if (ev.kind === 'done') {
-        const dozing = p.S.state === 'sleep';
-        const kind = dozing ? 'sleepy' : ev.sec >= 300 ? 'long' : 'done';
-        const line = this.line(p, kind, { m: Math.round(ev.sec / 60) });
-        msg = { text: line, mood: 'happy', ms: 9000, sid, card: card('done', who + ' 완료' + dur, line) };   // 자고 있었으면 깨면서 반응한다
-      } else if (ev.kind === 'fail') {
+      if (ev.kind === 'fail') {
         const line = this.line(p, 'fail');
         msg = { text: line, mood: 'fail', ms: 12000, sid, card: card('fail', who + ' 오류로 멈춤', line) };
       } else if (ev.kind === 'permission') {
@@ -837,10 +822,7 @@
         // 커서 아래쪽 바닥으로 달려온다. 커서가 다른 모니터에 있으면 그쪽 끝까지 (8초 안에 못 닿으면 거기서 멈춤)
         if (cursor.seen) p.rushTo(cursor.x, 'pet', 8);
         else if (p.S.state !== 'drag' && p.S.state !== 'fall') p.setState('pet', 2.2);
-      } else if (ev.kind === 'waiting') {
-        const line = this.line(p, 'waiting');
-        msg = { text: line, ms: 10000, sid, card: card('waiting', '입력 기다림', line) };
-      } else if (ev.kind === 'needs') {
+      } else {
         // Orca 봇 아이템이 Needs you — 아래 줄은 캐릭터 말 대신 봇의 질문 한 줄
         const line = this.line(p, 'needs');
         const q = String(ev.question || '');
@@ -849,7 +831,6 @@
         if (cursor.seen) p.rushTo(cursor.x, 'pet', 8);
         else if (p.S.state !== 'drag' && p.S.state !== 'fall') p.setState('pet', 2.2);
       }
-      if (!msg) return;
       inbox.add(msg);
       p.say(msg);
     },
@@ -948,7 +929,7 @@
    * 읽음: 그 카드 말풍선을 누르거나, 배지를 눌러 목록을 열면 전부.
    */
   const INBOX_MAX = 30;
-  const LEVEL_ICON = { done: '✓', permission: '!', needs: '?', waiting: '…', fail: '✕', due: '⏰', build: '⚙', info: '·' };
+  const LEVEL_ICON = { permission: '!', needs: '?', fail: '✕', due: '⏰', build: '⚙', info: '·' };
 
   const inbox = {
     items: [],         // { id, at, card, sid, read }
@@ -956,28 +937,20 @@
     rect: null,
 
     add(msg) {
-      // 손이 필요한 것만 안 읽음으로 센다 — 끝남 · 정보는 목록에만 (Claude 를 여럿 돌리면 끝남이 금방 수십 개가 된다)
-      const level = msg.card && msg.card.level;
-      const quiet = level === 'done' || level === 'info';
-      const it = { id: 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), at: Date.now(), card: msg.card, sid: msg.sid || '', update: !!msg.update, ask: msg.ask || '', read: quiet };
+      // 손이 필요한 것만 안 읽음으로 센다 — 정보는 목록에만
+      const quiet = msg.card && msg.card.level === 'info';
+      const it = { id: 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), at: Date.now(), card: msg.card, sid: msg.sid || '', update: !!msg.update, read: quiet };
       msg.inboxId = it.id;
       this.items.unshift(it);
       if (this.items.length > INBOX_MAX) this.items.length = INBOX_MAX;
       this.sync();
     },
 
-    /** 그 세션의 끝남 · 대기 카드를 목록에서 뺀다 (Orca 봇 결정 카드가 대신한다) */
-    drop(sid) {
-      const before = this.items.length;
-      this.items = this.items.filter((x) => !(x.sid === sid && x.card && (x.card.level === 'done' || x.card.level === 'waiting')));
-      if (this.items.length !== before) this.sync();
-    },
-
-    /** 그 세션이 다시 움직였으면(시작 · 끝남 · 오류) 앞서 쌓인 허락 · 입력 대기는 해결된 것으로 */
+    /** 그 세션이 다시 움직였으면(시작 · 끝남 · 오류) 앞서 쌓인 허락 요청은 해결된 것으로 */
     resolve(sid) {
       let n = 0;
       for (const x of this.items) {
-        if (!x.read && x.sid === sid && x.card && (x.card.level === 'permission' || x.card.level === 'waiting')) { x.read = true; n++; }
+        if (!x.read && x.sid === sid && x.card && x.card.level === 'permission') { x.read = true; n++; }
       }
       if (n) this.sync();
     },
@@ -1045,16 +1018,17 @@
   //  할 일 recap
   // ════════════════════════════════════════════════════════════
   /**
-   * 메인이 정각마다(설정 recap.every) 남은 할 일을 보내 준다 (main.js sendRecap). 주인공이 말한다.
+   * 메인이 정각마다(설정 recap.every) Orca 봇의 결정할 것 · 기다리는 것 개수와 남은 할 일을 보내 준다 (main.js sendRecap). 주인공이 말한다.
    * 앞 한 줄은 캐릭터 말투, 목록은 담백하게 — 5개까지, 나머지는 "+N개 더".
-   * 할 일이 하나도 적혀 있지 않으면 정각 recap 은 조용히 넘긴다 (조르지 않는다).
+   * 정각엔 결정할 것이나 남은 할 일이 있을 때만 말한다 — 기다리는 것만, 다 끝낸 것만으로는 조용히 넘긴다.
    *
    * 대사는 매니페스트의 recap 으로 덮어쓸 수 있다:
-   *   "recap": { "some": ["정각이야. 남은 거 {n}개:"], "now": ["지금 남은 거:"], "none": ["다 했네! 오늘 {d}개"], "empty": [...] }
+   *   "recap": { "decide": ["정해 줄 게 {n}개 있어:"], "some": ["정각이야. 남은 거 {n}개:"], "now": ["지금 남은 거:"], "none": ["다 했네! 오늘 {d}개"], "empty": [...] }
    * some 은 정각, now 는 "지금 정리해줘"로 불렀을 때.
    * urgent / over 는 목록 끝의 재촉 한마디 — {t} 글, {t는} 글+은/는, {left} 남은(지난) 시간.
    */
   const RECAP_LINES = {
+    decide: ['봇들이 네 결정을 기다려 — {n}개:', '정해 줄 게 {n}개 있어:'],
     some: ['정각이야. 남은 거 {n}개:', '시간 됐어. 아직 남은 거:', '잊지 않았지? 남은 거 {n}개:'],
     now: ['지금 남은 거 {n}개:', '정리해 보면, 남은 건:'],
     none: ['할 일 다 끝냈네! 오늘 {d}개 했어.', '남은 거 없어. 좀 쉬어도 돼.'],
@@ -1094,12 +1068,18 @@
       const p = pets[0];
       if (!p || !p.view) return;
       const n = r.open.length;
-      // 오늘 적어 둔 게 없으면 정각엔 조르지 않는다 (직접 부르면 말한다)
-      if (!n && !r.todayAll && r.reason === 'scheduled') return;
-      let text;
-      if (!n && !r.todayAll) text = this.line(p, 'empty');
-      else if (!n) text = this.line(p, 'none', { d: r.doneToday || 0 });
-      else {
+      const d = r.decide || [];
+      const manual = r.reason === 'manual';
+      if (!manual && !n && !d.length) return;
+      const parts = [];
+      if (d.length) {
+        parts.push(this.line(p, 'decide', { n: d.length }) + '\n' + d.slice(0, 3).map((x) => '· ' + x.bot + ' — ' + x.title).join('\n') +
+          (d.length > 3 ? '\n+' + (d.length - 3) + '개 더' : ''));
+      }
+      if (r.waiting && (d.length || manual)) parts.push('(봇이 기다리는 것 ' + r.waiting + '개)');
+      if (!n && manual && r.todayAll) parts.push(this.line(p, 'none', { d: r.doneToday || 0 }));
+      else if (n) {
+        let text;
         // 기한 지난 것 → 기한 가까운 것 → 기한 없는 것, 밀린 날짜 것은 날짜를 붙인다
         const at = (x) => (x.due ? new Date(x.due.replace(' ', 'T') + (x.due.length > 10 ? ':00' : 'T23:59:00')).getTime() : Infinity);
         const list = r.open.slice().sort((a, b) => at(a) - at(b));
@@ -1112,7 +1092,7 @@
           }
           return s;
         };
-        text = this.line(p, r.reason === 'manual' ? 'now' : 'some', { n }) + '\n' +
+        text = this.line(p, manual ? 'now' : 'some', { n }) + '\n' +
           list.slice(0, RECAP_SHOW).map(fmt).join('\n') +
           (n > RECAP_SHOW ? '\n+' + (n - RECAP_SHOW) + '개 더' : '');
         // 가장 급한 일 하나를 캐릭터 말투로 재촉 — 기한 지난 것이 먼저, 없으면 4시간 안에 기한인 것
@@ -1123,11 +1103,14 @@
           if (left < 0) text += '\n' + this.line(p, 'over', vars);
           else if (left < URGENT_WITHIN) text += '\n' + this.line(p, 'urgent', vars);
         }
+        parts.push(text);
       }
-      if (r.reason === 'manual' && r.backlogOpen) text += '\n(언젠가 할 일 ' + r.backlogOpen + '개)';
-      console.log('[todo] recap 말함:', r.reason, n, '오늘', r.todayAll, '언젠가', r.backlogOpen);
+      if (manual && r.backlogOpen) parts.push('(언젠가 할 일 ' + r.backlogOpen + '개)');
+      if (!parts.length) parts.push(this.line(p, 'empty'));
+      const text = parts.join('\n');
+      console.log('[todo] recap 말함:', r.reason, n, '오늘', r.todayAll, '언젠가', r.backlogOpen, '결정할 것', d.length, '기다림', r.waiting || 0);
       // 읽을 시간 — 말풍선 기본 상한(12초)보다 길게
-      p.say({ text, mood: n ? 'normal' : 'happy', ms: Math.min(25000, 5000 + text.length * 110), quiet: true, recap: true });
+      p.say({ text, mood: n || d.length ? 'normal' : 'happy', ms: Math.min(25000, 5000 + text.length * 110), quiet: true, recap: true });
       // 한가할 때만 살짝 반응 (끌려가는 중 · 대화 · 껴안기 중엔 말만)
       if (!drag && !talk.active && !hug.busy(p) && ['idle', 'idle2', 'walk', 'sit', 'sleep'].indexOf(p.S.state) >= 0) {
         p.setState('pet', 1.6);
@@ -1149,8 +1132,6 @@
   //  메뉴
   // ════════════════════════════════════════════════════════════
   const MODE_LABEL = { knife: '칼', shotgun: '산탄총', pistol: '권총' };
-  let hotkeyMap = {};       // { memo, clip, links } — 메뉴에 단축키를 같이 보여 준다
-  const hotkeyText = (tab) => (hotkeyMap[tab] || '').replace('CommandOrControl', 'Ctrl').replace('Super', 'Win');
 
   /**
    * 좌클릭 메뉴 — 자주 누르는 것만. 크기 · 분위기 · 혼잣말 · 커서 · 정각 알림 · Claude 연결 · 자동 시작 같은
@@ -1181,18 +1162,6 @@
     if (!window.PetNotes.todoShown) tItems.push({ label: '할 일 카드 보이기', value: 'todo:card' });
     if (todoState.items.some((x) => x.done && !x.inRepeat)) tItems.push({ label: '끝낸 것 지우기', value: 'todo:clear' });
     sections.push({ title: '할 일' + (open ? ' · ' + open + '개 남음' : ''), items: tItems });
-
-    // 도구 — 빠른 메모 · 클립보드 기록 · 바로가기 (전역 단축키로도 연다)
-    sections.push({
-      title: '도구',
-      fold: 'tools',
-      items: [
-        { label: ('빠른 메모  ' + hotkeyText('memo')).trim(), value: 'tool:memo' },
-        { label: ('클립보드 기록  ' + hotkeyText('clip')).trim(), value: 'tool:clip' },
-        { label: ('바로가기  ' + hotkeyText('links')).trim(), value: 'tool:links' },
-        { label: ('Claude 에게 물어보기  ' + hotkeyText('ask')).trim(), value: 'tool:ask' },
-      ],
-    });
 
     // Claude Code — 연결 · 끊기는 설정 창에서. 여기는 세션으로 가기 · 놓친 알림만
     const cs = claudeState || {};
@@ -1278,13 +1247,10 @@
       if (arg === 'on') {
         claudeState = await window.petAPI.claudeConnect();
         if (claudeState.error) p.say({ text: '연결 못 했어… ' + claudeState.error, mood: 'alert', ms: 8000 });
-        else p.say({ text: 'Claude 랑 연결했어. 일 끝나면 알려줄게', mood: 'happy', ms: 4000 });
+        else p.say({ text: 'Claude 랑 연결했어. 허락이 필요하거나 멈추면 알려줄게', mood: 'happy', ms: 4000 });
       } else if (arg === 'off') {
         claudeState = await window.petAPI.claudeDisconnect();
         p.say({ text: claudeState.error ? '끊지 못했어… ' + claudeState.error : 'Claude 알림 뗐어', ms: 3000 });
-      } else if (arg === 'speak') {
-        claudeState = await window.petAPI.claudeSetSpeak(!claudeState.speak);
-        p.say({ text: claudeState.speak ? 'Claude 소식 다시 전할게' : 'Claude 소식은 잠깐 조용히 있을게', ms: 2600 });
       }
     } else if (kind === 'todo') {
       if (arg === 'add') todoState = await window.petAPI.todoAdd(window.PetNotes.addDefaults());
@@ -1298,15 +1264,12 @@
       todoState = await window.petAPI.recapSetEvery(parseInt(arg, 10));
       const m = parseInt(arg, 10);
       p.say({ text: m ? (m >= 60 ? m / 60 + '시간' : m + '분') + '마다 할 일 짚어 줄게' : '정각 알림 껐어', ms: 2400, quiet: true });
-    } else if (kind === 'tool') {
-      window.petAPI.openPalette(arg);
     } else if (kind === 'inbox') {
       if (arg === 'clear') { inbox.items = []; inbox.sync(); }
       else {
         const it = inbox.items.find((x) => x.id === arg);
         console.log('[inbox] 목록 항목 누름:', it ? it.card.level + ' ' + (it.sid ? it.sid.slice(0, 8) : '(sid 없음)') : '(없음)');
         if (it && it.update) window.petAPI.updatePrompt();
-        else if (it && it.ask) window.petAPI.openPalette('ask:' + it.ask);      // 물어보기 답 — 팔레트에서 펼친다
         else if (it && it.sid) claude.focus(it.sid, p);
       }
     } else if (kind === 'toast') {
@@ -1547,13 +1510,11 @@
       // Claude 세션 말풍선이면 그 터미널로 간다
       const sid = bp.bubble.current && bp.bubble.current.sid;
       const isUpdate = !!(bp.bubble.current && bp.bubble.current.update);   // 새 버전 카드면 업데이트 확인 창
-      const askId = bp.bubble.current && bp.bubble.current.ask;             // 물어보기 답 카드면 팔레트의 그 답
       console.log('[bubble] 누름:', bp.bubble.current && bp.bubble.current.card ? bp.bubble.current.card.level : '대화', sid ? 'sid ' + sid.slice(0, 8) : '');
       if (bp.bubble.current && bp.bubble.current.inboxId) inbox.read(bp.bubble.current.inboxId);
       bp.bubble.dismiss();
       if (sid) claude.focus(sid, bp);
       else if (isUpdate) window.petAPI.updatePrompt();
-      else if (askId) window.petAPI.openPalette('ask:' + askId);
       return;
     }
     const p = petAt(e.clientX, e.clientY);
@@ -1748,14 +1709,12 @@
     tone = cfg.tone === 'dark' ? 'dark' : 'light';
     cursorPlay.mode = cfg.cursorMode || 'none';
     fpsTier = FPS_TIERS[cfg.fps] || FPS_TIERS.normal;
-    hotkeyMap = cfg.hotkeys || {};
     // 설정 창에서 바꾼 값 — 저장은 메인이 했고 여기선 들고 있는 값만 고친다
     window.petAPI.onPrefs((v) => {
       tone = v.tone;
       chatOn = v.chatter;
       cursorPlay.mode = v.cursorMode;
       fpsTier = FPS_TIERS[v.fps] || FPS_TIERS.normal;
-      if (v.hotkeys) hotkeyMap = v.hotkeys;
       wakeFrames();
     });
 
@@ -1803,11 +1762,11 @@
       if (t) t.textContent = '받는 중… ' + pct + '%';
     });
     window.petAPI.onTodo((st) => { todoState = st; window.PetNotes.setTodo(st); });
-    window.petAPI.onDecisions((list) => window.PetNotes.setDecisions(list));
+    window.petAPI.onBotItems((list) => window.PetNotes.setBotItems(list));
     window.petAPI.onRecap((r) => recap.on(r));
     todoState = await window.petAPI.todoGet();
     window.PetNotes.setTodo(todoState);
-    window.PetNotes.setDecisions(await window.petAPI.decisionsGet());
+    window.PetNotes.setBotItems(await window.petAPI.botItemsGet());
     window.addEventListener('resize', () => pets.forEach((p) => p.view && p.view.resize()));
     requestAnimationFrame(frame);
 
@@ -1877,7 +1836,7 @@
       talk.cooldown = 0;
       talk.tick(0);
     } else if (cmd.indexOf('claude:') === 0) {
-      // Claude 반응 바로 보기 (--start=claude:done | fail | permission | waiting)
+      // Claude 반응 바로 보기 (--start=claude:fail | permission | needs)
       placeOnGround(p);
       p.setState('idle', 2);
       claude.on({ kind: cmd.slice(7), project: 'test', sec: 42, busy: 0 });
@@ -1913,7 +1872,7 @@
   window.__debug = {   // 녹화 · 테스트 스크립트용
     hug, talk, dark, claude, recap, cursorPlay, cursor, setCompanion,
     openMenu: () => { const p = pets[0]; menuPet = p; buildMenu(p); menu.show(p.S.x, p.S.y - p.height * 0.55, stage); },
-    prefs: () => ({ tone, chatOn, cursor: cursorPlay.mode, fps: wantFps(), hotkeys: hotkeyMap }),
+    prefs: () => ({ tone, chatOn, cursor: cursorPlay.mode, fps: wantFps() }),
   };
   if (location.search.indexOf('trace') >= 0) {
     setInterval(() => {

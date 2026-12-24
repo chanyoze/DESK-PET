@@ -40,7 +40,8 @@ function fakeCli(world) {
       if (args[0] === 'bot' && args[1] === 'item') {
         const bot = args[args.indexOf('--bot') + 1];
         if (world.botFail === bot) return cb(new Error('x'), JSON.stringify({ ok: false, error: { code: 'x', message: 'x' } }), '');
-        return ok({ items: world.items.filter((i) => i.bot === bot).map((i) => i.raw) });
+        // 진짜 CLI 처럼 --status 가 없으면 열린 것만 (끝남 · 취소는 빼고)
+        return ok({ items: world.items.filter((i) => i.bot === bot && !['done', 'canceled'].includes(i.raw.status)).map((i) => i.raw) });
       }
       if (args[0] === 'terminal' && args[1] === 'list') return ok({ terminals: world.terminals || [] });
       if (args[0] === 'terminal' && args[1] === 'switch') return ok({});
@@ -52,8 +53,8 @@ function fakeCli(world) {
   return { exec, calls };
 }
 
-const item = (bot, uid, title, q, chatId, eventId = 'e1') => ({
-  bot, raw: { uid, number: 1, title, status: 'needs_you', chat: { id: chatId }, question: { eventId, decisions: [{ question: q }] }, lastActivityAt: Date.now() },
+const item = (bot, uid, title, q, chatId, eventId = 'e1', status = 'needs_you') => ({
+  bot, raw: { uid, number: 1, title, status, chat: { id: chatId }, question: status === 'needs_you' ? { eventId, decisions: [{ question: q }] } : null, lastActivityAt: Date.now() },
 });
 
 function make(world, extra = {}) {
@@ -64,7 +65,7 @@ function make(world, extra = {}) {
     log: (l) => ev.logs.push(l), idleSec: () => 0,
     onAgents: (changes, list, baseline) => ev.agents.push({ changes, list, baseline }),
     onLost: () => ev.lost++,
-    onNeeds: (fresh, items) => ev.needs.push({ fresh, items }),
+    onItems: (fresh, items) => ev.needs.push({ fresh, items }),
     ...extra,
   });
   return { o, ev, calls };
@@ -155,7 +156,7 @@ test('Needs you — 기준선은 조용히, 새로 생긴 것 · 새 질문만 �
     await waitFor(() => ev.needs.length >= 1, 3000, '첫 Needs you');
     assert.deepEqual(ev.needs[0].fresh, [], '켤 때 있던 것은 조용히');
     assert.equal(ev.needs[0].items.length, 1);
-    assert.equal(o.needs[0].question, '이미 있던 질문?');
+    assert.equal(o.items[0].question, '이미 있던 질문?');
 
     world.items.push(item('봇B', 'u2', '새 결정', '이렇게 할까요?', 'home'));
     await waitFor(() => ev.needs.some((x) => x.fresh.length), 3000, '새 Needs you');
@@ -177,6 +178,43 @@ test('Needs you — 기준선은 조용히, 새로 생긴 것 · 새 질문만 �
     // 같은 아이템에 새 질문 (이벤트가 바뀜) → 다시 알린다
     world.items[0] = item('봇A', 'u1', '옛 결정', '다른 질문?', 'home', 'e9');
     await waitFor(() => ev.needs.slice(k2).some((x) => x.fresh.some((f) => f.uid === 'u1')), 3000, '새 질문');
+  } finally { o.stop(); }
+});
+
+test('봇 아이템 — 열린 것은 상태 그대로 다 보이고, 끝나거나 취소되면 빠지고, 알림은 Needs you 만, 못 읽은 봇은 지난 목록 그대로', async () => {
+  const world = {
+    agents: [agent('home', 'bothome', 'done')], bots: ['봇A', '봇B'],
+    items: [item('봇A', 'p1', '진행', '', 'home', 'e1', 'in_progress'), item('봇A', 'p2', '계획', '', 'home', 'e1', 'planned'),
+      item('봇B', 'p3', '기다림', '', 'home', 'e1', 'waiting')],
+  };
+  world.items[2].raw.wait = { text: '자동 게시 30분마다' };
+  const { o, ev, calls } = make(world);
+  o.start();
+  try {
+    await waitFor(() => ev.needs.length >= 1, 3000, '첫 회차');
+    assert.deepEqual(o.items.map((x) => x.status).sort(), ['in_progress', 'planned', 'waiting']);
+    assert.equal(o.items.find((x) => x.uid === 'p3').wait, '자동 게시 30분마다');
+    assert.ok(calls.includes('bot item list --bot 봇A --limit 100'), '봇당 한 번, 상태를 고르지 않고 열린 것 전부: ' + calls.join(' / '));
+    assert.ok(!calls.some((c) => c.includes('--status')), '상태별로 따로 부르지 않는다');
+
+    // 새 아이템이 진행 중 · 계획으로 생기면 알리지 않는다, Needs you 로 바뀌면 알린다
+    world.items.push(item('봇B', 'p4', '새 계획', '', 'home', 'e1', 'planned'));
+    await waitFor(() => o.items.some((x) => x.uid === 'p4'), 3000, '새 계획');
+    assert.equal(ev.needs.filter((x) => x.fresh.length).length, 0, 'Needs you 가 아니면 알림 없음');
+    world.items[0] = item('봇A', 'p1', '진행', '이대로?', 'home', 'e5', 'needs_you');
+    await waitFor(() => ev.needs.some((x) => x.fresh.some((f) => f.uid === 'p1')), 3000, 'Needs you 로 바뀜');
+
+    // 끝남 · 취소 → 빠진다
+    world.items[1].raw.status = 'done';
+    world.items[3].raw.status = 'canceled';
+    await waitFor(() => !o.items.some((x) => x.uid === 'p2' || x.uid === 'p4'), 3000, '끝난 · 취소된 것 빠짐');
+    assert.deepEqual(o.items.map((x) => x.uid).sort(), ['p1', 'p3']);
+
+    // 봇B 를 못 읽는 동안에도 봇B 아이템은 남는다
+    world.botFail = '봇B';
+    const k = ev.needs.length;
+    await waitFor(() => ev.needs.length > k + 1, 3000, '봇B 실패 회차');
+    assert.ok(o.items.some((x) => x.uid === 'p3'), '못 읽은 봇의 아이템을 끝난 것처럼 지우지 않는다');
   } finally { o.stop(); }
 });
 
@@ -204,9 +242,9 @@ test('그 세션으로는 줄을 건너뛴다 — Needs you 회차가 도는 중
   const { o, calls } = make(world);
   o.start();
   try {
-    await waitFor(() => calls.includes('bot item list --bot 봇A --status needs_you'), 3000, 'Needs you 회차 시작');
+    await waitFor(() => calls.includes('bot item list --bot 봇A --limit 100'), 3000, 'Needs you 회차 시작');
     assert.deepEqual(await o.focus('c'), { how: 'worktree' });
-    assert.ok(!calls.includes('끝 bot item list --bot 봇A --status needs_you'), '읽고 있던 봇 아이템이 끝나기 전에 갔다: ' + calls.join(' / '));
+    assert.ok(!calls.includes('끝 bot item list --bot 봇A --limit 100'), '읽고 있던 봇 아이템이 끝나기 전에 갔다: ' + calls.join(' / '));
   } finally { o.stop(); }
 });
 
@@ -216,7 +254,7 @@ test('봇 홈 채팅이 멈추면 그 봇만 곧 다시 읽는다 (다른 봇의
   const home = agent('h', 'bothome', 'working', { kind: 'chat', workspace: '봇B' });
   const world = { agents: [home], bots: ['봇A', '봇B'], items: [item('봇A', 'u1', 'A 결정', '?', 'x')] };
   const { o, ev, calls } = make(world, { dataDir: dir });
-  const reads = (bot) => calls.filter((c) => c === 'bot item list --bot ' + bot + ' --status needs_you').length;
+  const reads = (bot) => calls.filter((c) => c === 'bot item list --bot ' + bot + ' --limit 100').length;
   o.start();
   try {
     await waitFor(() => ev.needs.length >= 1, 3000, '첫 Needs you');
@@ -227,7 +265,7 @@ test('봇 홈 채팅이 멈추면 그 봇만 곧 다시 읽는다 (다른 봇의
     await waitFor(() => ev.needs.some((x) => x.fresh.some((f) => f.uid === 'u2')), 3000, '봇B 새 결정');
     assert.equal(reads('봇B'), b + 1);
     assert.equal(reads('봇A'), a, '봇A 는 다시 안 읽는다');
-    assert.deepEqual(o.needs.map((x) => x.uid).sort(), ['u1', 'u2'], '봇A 의 결정할 것은 남는다');
+    assert.deepEqual(o.items.map((x) => x.uid).sort(), ['u1', 'u2'], '봇A 의 결정할 것은 남는다');
   } finally { o.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

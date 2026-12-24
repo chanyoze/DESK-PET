@@ -34,9 +34,11 @@ function agentsNow(s) {
     ag('home', 'chat', 'done', true),                                       // 봇 홈
   ];
 }
+const it = (uid, number, title, status, extra = {}) => ({ uid, number, title, status, chat: { id: 'home' }, question: null, lastActivityAt: Date.now(), ...extra });
 function itemsNow(s) {
-  if (s < 2.0) return [];
-  return [{ uid: 'u1', number: 7, title: 'E2E 결정', status: 'needs_you', chat: { id: 'home' }, question: { eventId: 'e1', decisions: [{ question: '이대로 할까요?' }] }, lastActivityAt: Date.now() }];
+  const open = [it('u2', 8, 'E2E 진행', 'in_progress'), it('u4', 10, 'E2E 기다림', 'waiting', { wait: { text: '상시 운영' } })];
+  if (s < 2.0) return [...open, it('u3', 9, 'E2E 계획', 'planned')];    // 계획 — t 2 에 끝나서 빠진다
+  return [it('u1', 7, 'E2E 결정', 'needs_you', { question: { eventId: 'e1', decisions: [{ question: '이대로 할까요?' }] } }), ...open];
 }
 const realExecFile = cp.execFile;
 cp.execFile = function (file, args, opts, cb) {
@@ -80,7 +82,12 @@ async function until(fn, ms, what) {
 function post(p, body, headers = {}) {
   return new Promise((resolve) => {
     const data = Buffer.from(JSON.stringify(body));
-    const req = http.request({ host: '127.0.0.1', port: PORT, path: p, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, ...headers } }, (res) => { res.resume(); res.on('end', resolve); });
+    const req = http.request({ host: '127.0.0.1', port: PORT, path: p, method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, ...headers } }, (res) => {
+      let txt = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { txt += d; });
+      res.on('end', () => { try { resolve(JSON.parse(txt)); } catch { resolve(txt); } });
+    });
     req.on('error', (e) => { results.errors.push('post ' + p + ': ' + e.message); resolve(); });
     req.end(data);
   });
@@ -95,10 +102,29 @@ app.whenReady().then(async () => {
     await until(async () => petWin() && js(petWin(), '!!(window.__pets && window.__pets[0] && window.__pets[0].view)'), 20000, '캐릭터');
     ready = true;
     await until(() => t0, 10000, '첫 Orca 읽기');
+    const cardItems = () => js(petWin(), 'Array.from(document.querySelectorAll(".todo-decision")).map(e => e.innerText)');
+    await until(async () => (await cardItems()).some((t) => t.includes('E2E 계획')), 3000, '할 일 카드에 계획 아이템');
+    note('todoItemsEarly', await cardItems());
     await atSec(4);
     note('sessions4', await sessions());
-    note('decisions4', await js(petWin(), 'window.petAPI.decisionsGet()'));
-    note('todoDecisions4', await js(petWin(), 'Array.from(document.querySelectorAll(".todo-decision")).map(e => e.innerText)'));
+    note('items4', await js(petWin(), 'window.petAPI.botItemsGet()'));
+    note('todoItems4', await cardItems());
+    note('todoGroups4', await js(petWin(), 'Array.from(document.querySelectorAll(".todo-group")).map(e => e.innerText)'));
+    results.focus.planned = await js(petWin(), 'window.petAPI.claudeFocus("orcaitem:u2")');
+
+    // 정각 recap — 결정할 것이 있으면 말한다 · 기다리는 것만이면 조용히 (렌더러로 바로 보낸다), "지금 정리해줘" 는 메인이 봇 목록을 붙인다
+    const recap = (r) => petWin().webContents.send('pet:recap', { open: [], todayAll: 0, backlogOpen: 0, total: 0, doneToday: 0, now: Date.now(), ...r });
+    recap({ reason: 'scheduled', decide: [], waiting: 2 });
+    recap({ reason: 'scheduled', decide: [{ bot: 'DeskBot', title: 'E2E 결정' }], waiting: 2 });
+    await js(petWin(), 'window.petAPI.recapNow()');
+
+    // 밖에서 할 일 · 메모 넣기 (deskpet.ps1 todo · note 가 쓰는 길)
+    results.outside = {
+      todo: await post('/todo', { text: 'E2E 할 일', date: 'today' }),
+      note: await post('/note', { text: 'E2E 메모' }),
+    };
+    await post('/say', { text: 'build ok', source: '빌드', level: 'done', mood: 'happy' });    // deskpet.ps1 run 성공 — 말 안 함
+    await post('/say', { text: 'build fail', source: '빌드', level: 'fail', mood: 'fail' });   // 실패는 알린다
 
     // 그 세션으로 (가짜 CLI · 가짜 창 앞으로)
     results.focus.term = await js(petWin(), 'window.petAPI.claudeFocus("orca:a3")');
@@ -124,10 +150,11 @@ app.whenReady().then(async () => {
     await atSec(6.5);
     await js(petWin(), 'window.petAPI.openSettings()');
     await until(() => setWin() && js(setWin(), '!!window.prefsAPI'), 10000, '설정 창');
-    note('settingsRows', await js(setWin(), 'document.body.innerText.split(String.fromCharCode(10)).filter(l => /Orca 소식 받기|봇 홈 채팅도/.test(l))'));
+    note('settingsRows', await js(setWin(), 'document.body.innerText.split(String.fromCharCode(10)).filter(l => /Orca 소식 받기|봇 홈 채팅도|소식 말하기/.test(l))'));
+    note('settingsGroups', await js(setWin(), 'Array.from(document.querySelectorAll("h2")).map(e => e.innerText)'));
     note('orcaOff', await js(setWin(), 'window.prefsAPI.set("orcaOn", false).then(s => s.orca)'));
     note('sessionsDisabled', (await sessions()).filter((x) => x.orca).length);
-    note('decisionsDisabled', (await js(petWin(), 'window.petAPI.decisionsGet()')).length);
+    note('itemsDisabled', (await js(petWin(), 'window.petAPI.botItemsGet()')).length);
     note('orcaOn', await js(setWin(), 'window.prefsAPI.set("orcaOn", true).then(s => s.orca)'));
     await until(async () => (await sessions()).some((x) => x.orca), 10000, '다시 켜면 Orca 목록');
     note('sessionsReenabled', (await sessions()).filter((x) => x.orca).length);

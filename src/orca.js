@@ -1,11 +1,11 @@
 /**
- * Orca 연동 — 에이전트 현황 · 봇 "Needs you" 읽기 · 그 세션으로 가기
+ * Orca 연동 — 에이전트 현황 · 봇 아이템 읽기 · 그 세션으로 가기
  * -------------------------------------------------------------
  * Orca(멀티 에이전트 IDE)의 CLI 를 주기적으로 불러 읽는다. 이벤트를 받는 길이 없어서 폴링이다.
  *
  *   orca agent list --json                                   → 에이전트 상태 (working · blocked · waiting · done)
  *   orca bot list --json                                     → 봇 이름 (5분마다)
- *   orca bot item list --bot <이름> --status needs_you --json → 오너 결정을 기다리는 아이템
+ *   orca bot item list --bot <이름> --limit 100 --json     → 그 봇의 열린 아이템 (Needs you · 진행 중 · 기다림 · 계획 — 봇당 한 번)
  *
  * 폴링 규칙 — 간격 숫자는 여기 한 곳에만 둔다 (문서는 이곳을 가리킨다)
  *  - CLI 한 번 = orca.exe 가 Orca.exe(노드 모드)를 띄운다 · 0.4~2.5초 · CPU 약 0.5초 · 150MB 잠깐. 그래서 한 줄로 세우고(겹쳐 띄우지 않는다)
@@ -13,9 +13,9 @@
  *  - Orca 가 상태를 적는 DB 파일의 바뀐 시각을 2초마다 보고(stat — 거의 공짜) 바뀌었을 때만 부른다.
  *    채팅 상태 agent-session-domain.db · 터미널 에이전트 상태 agent-hooks/last-status.db · 봇 아이템 bot-items.sqlite (2026-12-01 잼)
  *    에이전트: 바뀌면 바로(12초에 한 번까지), 안 바뀌어도 일하는 중 3분 · 아니면 5분 · 자리 비움 10분마다 한 번
- *    Needs you: 바뀌면 바로(3분에 한 번까지), 안 바뀌어도 10분마다. 봇 홈 채팅이 끝남 · 대기로 바뀌면 3초 뒤 그 봇만
+ *    봇 아이템: 바뀌면 바로(3분에 한 번까지), 안 바뀌어도 10분마다. 봇 홈 채팅이 끝남 · 대기로 바뀌면 3초 뒤 그 봇만
  *    (봇은 질문을 아이템에 걸고 곧 채팅을 끝낸다 — 새 Needs you 는 대개 이 길로 잡힌다. 질문 뒤 채팅이 더 이어지면 그만큼 늦다, 길어도 3분)
- *    파일을 못 찾으면(다른 설치 자리 · 다른 버전) 정해진 간격 — 에이전트 일하는 중 10초 · 아니면 20초 · 자리 비움 60초, Needs you 60초 · 자리 비움 3분
+ *    파일을 못 찾으면(다른 설치 자리 · 다른 버전) 정해진 간격 — 에이전트 일하는 중 10초 · 아니면 20초 · 자리 비움 60초, 봇 아이템 60초 · 자리 비움 3분
  *  - orca 가 없거나 Orca 가 꺼져 있으면 15초 → 30초 → … 5분까지 늘려 가며 조용히 쉰다. 로그는 바뀔 때 한 줄만
  *  - 실패한 다음 첫 성공은 기준선 — 알림을 내지 않는다 (꺼졌다 켜진 걸 "다 끝났다"로 읽지 않게)
  *
@@ -69,7 +69,7 @@ const normPath = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').
  * @param {()=>number} o.idleSec            사용자가 자리를 비운 초 (powerMonitor)
  * @param {(changes:Array, agents:Array, baseline:boolean)=>void} o.onAgents   상태가 바뀐 것들 (기준선이면 changes 는 빈 배열)
  * @param {()=>void} o.onLost               Orca 가 꺼져 목록을 비웠다
- * @param {(fresh:Array, items:Array)=>void} o.onNeeds      새로 Needs you 가 된 것 · 지금 목록 전체
+ * @param {(fresh:Array, items:Array)=>void} o.onItems      새로 Needs you 가 된 것 · 지금 열린 아이템 전체
  * @param {Function} [o.exec]              시험용 — child_process.execFile 대신 (test/)
  * @param {object} [o.timing]              시험용 — { tick, start, minGap, itemGap, scale } (scale 은 긴 간격 · 백오프에 곱한다)
  */
@@ -91,11 +91,11 @@ function create(o) {
   let available = null;             // 로그를 바뀔 때만 남기려고
   let agentTimer = null;
 
-  // Needs you
+  // 봇 아이템
   let bots = [];                    // [{ name, ... }]
   let botsAt = 0;
-  let needs = [];                   // 지금 Needs you 아이템
-  let needsKeys = null;             // 본 것 (uid + 질문 이벤트) — null 이면 기준선
+  let items = [];                   // 지금 열린 아이템 (끝남 · 취소는 CLI 가 빼고 준다)
+  let needsKeys = null;             // 본 Needs you (uid + 질문 이벤트) — null 이면 기준선
   let needsRunning = false;
 
   /** CLI 한 번 — 한 줄로 세워서 돈다 (now 면 줄을 건너뛴다). 결과는 JSON 의 result, 실패면 err */
@@ -245,7 +245,7 @@ function create(o) {
     }
   }
 
-  // ── Needs you ────────────────────────────────────────────
+  // ── 봇 아이템 ────────────────────────────────────────────
   /** only — 이 봇들만 다시 읽는다 (나머지 봇의 아이템은 그대로). null 이면 전부 */
   async function pollNeeds(only) {
     if (stopped || needsRunning) return;
@@ -261,33 +261,36 @@ function create(o) {
         const b = await run(['bot', 'list'], 10000);
         if (b.result && Array.isArray(b.result.bots)) { bots = b.result.bots.filter((x) => x && x.name && !x.paused); botsAt = Date.now(); }
       }
-      const items = only ? needs.filter((x) => !only.has(x.bot)) : [];
+      const next = only ? items.filter((x) => !only.has(x.bot)) : [];
       let ok = true;
       for (const bot of only ? bots.filter((b) => only.has(b.name)) : bots) {
         if (stopped) return;
-        const r = await run(['bot', 'item', 'list', '--bot', bot.name, '--status', 'needs_you'], 15000);
-        if (!r.result) { ok = false; continue; }
+        const r = await run(['bot', 'item', 'list', '--bot', bot.name, '--limit', '100'], 15000);
+        // 못 읽은 봇은 지난 목록을 그대로 둔다 — 비우면 카드에서 아이템이 끝난 것처럼 사라진다
+        if (!r.result) { ok = false; next.push(...items.filter((x) => x.bot === bot.name)); continue; }
         for (const it of r.result.items || []) {
           const q = it.question || {};
           const d = Array.isArray(q.decisions) && q.decisions[0];
-          items.push({
-            uid: it.uid, number: it.number, bot: bot.name, title: it.title || '',
+          next.push({
+            uid: it.uid, number: it.number, bot: bot.name, title: it.title || '', status: it.status || '',
             question: String((d && d.question) || q.gist || q.text || '').replace(/\s+/g, ' ').trim(),
+            wait: String((it.wait && it.wait.text) || '').replace(/\s+/g, ' ').trim(),
             qid: q.eventId || '', chatId: (it.chat && it.chat.id) || '',
             at: it.lastActivityAt || it.updatedAt || Date.now(),
           });
         }
       }
       if (stopped) return;
-      items.sort((a, b) => b.at - a.at);
+      next.sort((a, b) => b.at - a.at);
       const keyOf = (x) => x.uid + '|' + x.qid;
-      const fresh = needsKeys ? items.filter((x) => !needsKeys.has(keyOf(x))) : [];
+      const needs = next.filter((x) => x.status === 'needs_you');
+      const fresh = needsKeys ? needs.filter((x) => !needsKeys.has(keyOf(x))) : [];
       // 한 봇이라도 못 읽었으면 본 것 목록을 줄이지 않는다 (다음에 같은 걸 새로 본 걸로 알리지 않게)
-      const keys = new Set(items.map(keyOf));
+      const keys = new Set(needs.map(keyOf));
       if (!ok && needsKeys) for (const k of needsKeys) keys.add(k);
       needsKeys = keys;
-      needs = items;
-      try { o.onNeeds(fresh, items); } catch (e) { o.log('[orca] Needs you 처리 오류: ' + e.message); }
+      items = next;
+      try { o.onItems(fresh, next); } catch (e) { o.log('[orca] 봇 아이템 처리 오류: ' + e.message); }
     } finally {
       needsRunning = false;
     }
@@ -338,7 +341,7 @@ function create(o) {
     clearTimeout(agentTimer);
     agents = [];
     track.clear();
-    needs = [];
+    items = [];
     needsKeys = null;
     available = null;
     fails = 0;
@@ -371,7 +374,7 @@ function create(o) {
   return {
     start, stop, focus, owns, healthy,
     get agents() { return agents; },
-    get needs() { return needs; },
+    get items() { return items; },
     get bots() { return bots; },
     since: (id) => (track.get(id) || {}).since || 0,
     workStart: (id) => (track.get(id) || {}).workStart || 0,
