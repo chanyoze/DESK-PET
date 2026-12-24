@@ -30,12 +30,10 @@ contextBridge.exposeInMainWorld('petAPI', {
   quit: () => ipcRenderer.send('app:quit'),
 
   // ── Claude Code 연결 · 자동 시작 ──
-  /** { connected, legacy, speak, error? } — ~/.claude/settings.json 에 우리 훅이 걸려 있는지 */
+  /** { connected, legacy, error? } — ~/.claude/settings.json 에 우리 훅이 걸려 있는지 */
   claudeStatus: () => ipcRenderer.invoke('claude:status'),
   claudeConnect: () => ipcRenderer.invoke('claude:connect'),
   claudeDisconnect: () => ipcRenderer.invoke('claude:disconnect'),
-  /** 연결은 둔 채 말만 끄고 켠다 */
-  claudeSetSpeak: (v) => ipcRenderer.invoke('claude:setSpeak', v),
   /** 세션 목록 [{ sid, project, state, sec, hasWindow }] — 최근 소식 순 */
   claudeSessions: () => ipcRenderer.invoke('claude:sessions'),
   /** 그 세션의 터미널 창을 앞으로 → { ok, reason? } */
@@ -59,10 +57,10 @@ contextBridge.exposeInMainWorld('petAPI', {
   recapSetEvery: (m) => ipcRenderer.invoke('recap:setEvery', m),
   /** 파일이 바뀌면 새 할 일 목록 */
   onTodo: (cb) => ipcRenderer.on('pet:todo', (_e, s) => cb(s)),
-  /** Orca 봇 아이템 중 오너 결정을 기다리는 것 (Needs you) — 할 일 카드 '결정할 것' */
-  onDecisions: (cb) => ipcRenderer.on('pet:decisions', (_e, list) => cb(list)),
-  decisionsGet: () => ipcRenderer.invoke('orca:decisions'),
-  /** recap 시각 { reason, open: [글], total, doneToday } */
+  /** Orca 봇의 열린 아이템 [{ sid, bot, number, title, status, question, wait }] — 할 일 카드 봇 칸 */
+  onBotItems: (cb) => ipcRenderer.on('pet:botitems', (_e, list) => cb(list)),
+  botItemsGet: () => ipcRenderer.invoke('orca:items'),
+  /** recap 시각 { reason, open, decide: [{ bot, title }], waiting, total, doneToday } */
   onRecap: (cb) => ipcRenderer.on('pet:recap', (_e, r) => cb(r)),
   // ── 할 일 카드 · 메모 ── (모두 { todoCard, hidden } 을 돌려준다. 메모는 한 장이 창 하나 — note-window.js)
   notesGet: () => ipcRenderer.invoke('notes:get'),
@@ -75,8 +73,6 @@ contextBridge.exposeInMainWorld('petAPI', {
   inboxCount: (n) => ipcRenderer.send('inbox:count', n),
   /** 윈도우 알림(토스트) 켜기 · 끄기 → 켜졌는지 */
   toastSet: (v) => ipcRenderer.invoke('toast:set', v),
-  /** 팔레트 창 — 'memo' | 'clip' | 'links' */
-  openPalette: (tab) => ipcRenderer.invoke('palette:open', tab),
   // ── 업데이트 ──
   /** 확인 창 (지금 업데이트 / 나중에 / 건너뛰기) */
   updatePrompt: () => ipcRenderer.invoke('update:prompt'),
@@ -106,7 +102,7 @@ contextBridge.exposeInMainWorld('petAPI', {
   onStage: (cb) => ipcRenderer.on('pet:stage', (_e, stage) => cb(stage)),
   /** 외부 알림·리마인더 → 말풍선 */
   onSay: (cb) => ipcRenderer.on('pet:say', (_e, msg) => cb(msg)),
-  /** Claude Code 훅 이벤트 { kind: start|done|quick|fail|permission|waiting, project, sec, busy, quiet } */
+  /** Claude Code 훅 · Orca 이벤트 { kind: start|done|waiting|end|fail|permission|needs, project, sec, busy, quiet } — 말하는 건 fail · permission · needs */
   onClaude: (cb) => ipcRenderer.on('pet:claude', (_e, ev) => cb(ev)),
   /** 메인이 읽은 커서 좌표 (창 기준) — 클릭 통과 중에도 온다 */
   onCursor: (cb) => ipcRenderer.on('pet:cursor', (_e, p) => cb(p)),

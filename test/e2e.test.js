@@ -21,7 +21,7 @@ function freePort() {
   });
 }
 
-test('격리 앱 — Orca 알림 · 메뉴 목록 · 결정할 것 · 그 세션으로 · 훅 중복 생략 · 꺼짐 · 설정 끄고 켜기', { timeout: 120000 }, async () => {
+test('격리 앱 — 알림은 허락 · 오류 · 결정할 것만, 메뉴 목록, 할 일 카드 봇 아이템, recap, 그 세션으로, 훅 중복 생략, 밖에서 넣기, 꺼짐, 설정', { timeout: 120000 }, async () => {
   const electron = require('electron');            // devDependency — electron.exe 경로
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'deskpet-e2e-'));
   const ud = path.join(tmp, 'userData');
@@ -59,11 +59,11 @@ test('격리 앱 — Orca 알림 · 메뉴 목록 · 결정할 것 · 그 세션
   try {
     assert.deepEqual(r.errors, [], '하네스 오류' + ctx);
 
-    // A1 — 상태 바뀜이 알림 카드로 (20초 미만 짧은 턴은 조용히)
-    assert.ok(has('반응: done ws-a1'), '끝남 카드' + ctx);
+    // 알림은 손이 필요한 것만 — 허락 필요는 말하고, 끝남 · 입력 대기는 조용히 (메뉴 현황에만)
     assert.ok(has('반응: permission ws-a3'), '허락 필요 카드' + ctx);
-    assert.ok(has('반응: waiting ws-a4'), '입력 대기 카드' + ctx);
-    assert.ok(!has('반응: done ws-a2'), '짧은 턴은 조용히' + ctx);
+    assert.ok(!has('반응: done'), '끝남은 말하지 않는다' + ctx);
+    assert.ok(!has('반응: waiting'), '입력 대기는 말하지 않는다' + ctx);
+    assert.ok(has('끝남이라 말 안 함: 빌드 build ok') && has('say: fail 빌드 build fail'), '빌드 성공은 조용히, 실패는 알림' + ctx);
 
     // A1 — 메뉴 "Claude 세션" 목록
     const s4 = r.samples.sessions4;
@@ -72,10 +72,26 @@ test('격리 앱 — Orca 알림 · 메뉴 목록 · 결정할 것 · 그 세션
     assert.equal(s4[0].sid, 'orca:a3', '손이 필요한 것 먼저');
     assert.ok(s4.some((x) => x.sid === 'orca:home' && x.project === 'DeskBot'), '봇 홈은 이름 하나로');
 
-    // A3 — Needs you 알림 · 할 일 카드 "결정할 것"
+    // Needs you 알림 (Needs you 만) · 할 일 카드에 봇의 열린 아이템 전부, 끝난 것은 빠진다
     assert.ok(has('반응: needs DeskBot'), 'Needs you 카드' + ctx);
-    assert.deepEqual(r.samples.decisions4.map((d) => d.title), ['E2E 결정']);
-    assert.ok(r.samples.todoDecisions4.length === 1 && r.samples.todoDecisions4[0].includes('이대로 할까요?'), '할 일 카드 결정할 것' + ctx);
+    assert.equal((log.match(/\[orca\] Needs you:/g) || []).length, 1, '진행 중 · 기다림 · 계획은 알리지 않는다' + ctx);
+    assert.ok(r.samples.todoItemsEarly.some((t) => t.includes('E2E 계획') && t.includes('계획')), '처음엔 계획 아이템이 카드에' + ctx);
+    assert.deepEqual(r.samples.items4.map((d) => d.title), ['E2E 결정', 'E2E 진행', 'E2E 기다림'], '결정할 것 · 진행 중 · 기다림 순, 끝난 계획은 빠짐' + ctx);
+    const card = r.samples.todoItems4;
+    assert.equal(card.length, 3, ctx);
+    assert.ok(card[0].includes('결정할 것') && card[0].includes('이대로 할까요?'), ctx);
+    assert.ok(card[1].includes('진행 중') && card[2].includes('기다림') && card[2].includes('상시 운영'), ctx);
+    assert.ok(r.samples.todoGroups4.some((g) => /^DeskBot 3/.test(g)), '봇별 묶음 머리줄' + ctx);
+    assert.equal(r.focus.planned.how, 'window', '결정할 것이 아닌 아이템도 누르면 Orca 로');
+
+    // 정각 recap — 기다리는 것만이면 조용히, 결정할 것이 있으면 짧게 · 지금 정리해줘는 메인이 봇 목록을 붙인다
+    assert.equal((log.match(/recap 말함: scheduled/g) || []).length, 1, '정각 recap 은 결정할 것이 있을 때만' + ctx);
+    assert.ok(has('recap 말함: scheduled 0 오늘 0 언젠가 0 결정할 것 1 기다림 2'), ctx);
+    assert.ok(has('[todo] recap manual 남은 0 언젠가 0 결정할 것 1 기다림 1'), '메인 recap 에 봇 결정할 것 · 기다림' + ctx);
+
+    // 밖에서 할 일 · 메모 (deskpet.ps1 todo · note) 는 그대로
+    assert.equal(r.outside.todo.ok, true, JSON.stringify(r.outside));
+    assert.equal(r.outside.note.ok, true, JSON.stringify(r.outside));
 
     // A2 — 그 세션으로 (가짜 CLI 로만)
     assert.equal(r.focus.term.how, 'terminal');
@@ -91,7 +107,7 @@ test('격리 앱 — Orca 알림 · 메뉴 목록 · 결정할 것 · 그 세션
     assert.deepEqual(r.samples.hookSessions, ['hook-plain'], '평범한 훅 세션만 목록에');
     assert.ok(has('Orca 세션의 permission 은 훅으로 알림: ws-a3'), ctx);
     assert.ok(has('[notify] Orca 세션이라 생략: Gemini gemini in orca'), ctx);
-    assert.ok(has('Gemini gemini not listed') && !has('생략: Gemini gemini not listed'), 'Orca 가 모르는 Gemini 는 알린다' + ctx);
+    assert.ok(has('끝남이라 말 안 함: Gemini gemini not listed'), 'Gemini 끝남은 말하지 않는다' + ctx);
     assert.ok(has('say: alert Gemini gemini error'), 'Orca 세션의 Gemini 오류도 알린다' + ctx);
 
     // Orca 꺼짐 — 목록을 비우고 로그는 쉼 한 줄
@@ -99,10 +115,11 @@ test('격리 앱 — Orca 알림 · 메뉴 목록 · 결정할 것 · 그 세션
     assert.equal((log.match(/\[orca\] 쉼/g) || []).length, 1, '쉼 로그 한 줄' + ctx);
 
     // 설정 — 끄면 목록 · 결정할 것이 비고, 켜면 돌아온다
-    assert.equal(r.samples.settingsRows.length, 2, '설정 창에 Orca 줄 둘' + ctx);
+    assert.deepEqual(r.samples.settingsRows, ['Orca 소식 받기'], '설정 창에 Orca 줄 하나 (봇 홈 · 소식 말하기 토글은 지웠다)' + ctx);
+    assert.ok(!r.samples.settingsGroups.includes('도구'), '설정 창 도구 묶음은 지웠다' + ctx);
     assert.equal(r.samples.orcaOff.on, false);
     assert.equal(r.samples.sessionsDisabled, 0);
-    assert.equal(r.samples.decisionsDisabled, 0);
+    assert.equal(r.samples.itemsDisabled, 0);
     assert.equal(r.samples.orcaOn.on, true);
     assert.ok(r.samples.sessionsReenabled > 0);
 

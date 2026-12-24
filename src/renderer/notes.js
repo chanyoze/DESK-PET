@@ -21,7 +21,7 @@
   let hidden = false;
   let todoCard = { x: null, y: null, collapsed: false, shown: true };
   let todo = { items: [] };
-  let decisions = [];        // Orca 봇 아이템 중 Needs you — { sid, bot, number, title, question, at }
+  let botItems = [];         // Orca 봇의 열린 아이템 — { sid, bot, number, title, status, question, wait } (봇 이름 · 상태 순으로 온다)
   let drag = null;
   const els = new Map();     // id → element ('todo' = 할 일 카드)
 
@@ -53,17 +53,20 @@
     render();
   }
 
-  /** Orca "결정할 것" — 메인이 Needs you 를 읽을 때마다 보낸다 */
-  function setDecisions(list) {
-    decisions = Array.isArray(list) ? list : [];
+  /** Orca 봇 아이템 — 메인이 봇 아이템을 읽을 때마다 보낸다. 끝나거나 취소된 것은 빠져서 온다 */
+  function setBotItems(list) {
+    botItems = Array.isArray(list) ? list : [];
     render();
   }
 
-  /** 결정할 것 한 줄 — 누르면 Orca 의 그 봇 채팅으로 (아이템을 바로 여는 CLI 는 없다) */
-  function decisionRow(d) {
+  const ITEM_STATUS = { needs_you: '결정할 것', in_progress: '진행 중', waiting: '기다림', planned: '계획' };
+
+  /** 봇 아이템 한 줄 — 누르면 Orca 의 그 봇 채팅으로 (아이템을 바로 여는 CLI 는 없다) */
+  function botItemRow(d) {
     const row = document.createElement('div');
-    row.className = 'todo-item todo-decision';
-    row.title = '눌러서 Orca 로 — ' + d.bot + ' #' + d.number + (d.question ? ' — ' + d.question : '');
+    row.className = 'todo-item todo-decision' + (d.status === 'needs_you' ? '' : ' quiet');
+    const note = d.status === 'needs_you' ? d.question : d.wait;
+    row.title = '눌러서 Orca 로 — ' + d.bot + ' #' + d.number + (note ? ' — ' + note : '');
     const main = document.createElement('div');
     main.className = 'todo-text';
     const t = document.createElement('div');
@@ -71,7 +74,7 @@
     main.appendChild(t);
     const q = document.createElement('div');
     q.className = 'todo-detail';
-    q.textContent = d.bot + (d.question ? ' · ' + d.question : '');
+    q.textContent = (ITEM_STATUS[d.status] || d.status) + (note ? ' · ' + note : '');
     main.appendChild(q);
     row.appendChild(main);
     row.addEventListener('mousedown', (e) => e.stopPropagation());
@@ -301,18 +304,24 @@
     if (!todoCard.collapsed) {
       const body = document.createElement('div');
       body.className = 'card-body todo-list';
-      // 오늘 보기 맨 위 — Orca 봇이 기다리는 결정
-      if (view === 0 && decisions.length) {
-        const h = document.createElement('div');
-        h.className = 'todo-group';
-        h.textContent = '결정할 것 ' + decisions.length;
-        body.appendChild(h);
-        decisions.forEach((d) => body.appendChild(decisionRow(d)));
+      // 오늘 보기 맨 위 — Orca 봇별 열린 아이템 (결정할 것 · 진행 중 · 기다림 · 계획)
+      if (view === 0) {
+        let bot = null;
+        for (const d of botItems) {
+          if (d.bot !== bot) {
+            bot = d.bot;
+            const h = document.createElement('div');
+            h.className = 'todo-group';
+            h.textContent = bot + ' ' + botItems.filter((x) => x.bot === bot).length;
+            body.appendChild(h);
+          }
+          body.appendChild(botItemRow(d));
+        }
       }
       group(body, late.length ? '밀린 것 ' + late.length : null, late, (x) => parseInt(x.date.slice(5, 7), 10) + '/' + parseInt(x.date.slice(8), 10),
         late.length > 1 ? lateActs(late) : null);
       byCategory(body, shown, late.length > 0, view === 'repeat' ? ruleTag : null);
-      if (!late.length && !shown.length && !(view === 0 && decisions.length)) {
+      if (!late.length && !shown.length && !(view === 0 && botItems.length)) {
         const empty = document.createElement('div');
         empty.className = 'todo-empty';
         empty.textContent = view === 'backlog' ? '기약 없는 일은 여기에 — + 로 추가'
@@ -407,5 +416,5 @@
     return { x: clamp(x - 110, stage.workLeft + 10, stage.workRight - 250), y: clamp(stage.ground - 320, stage.workTop + 10, stage.ground - 200) };
   }
 
-  window.PetNotes = { init, setStage, setData, setTodo, setDecisions, setHidden, hit, spotNear, addDefaults, get hidden() { return hidden; }, get todoShown() { return todoCard.shown !== false; } };
+  window.PetNotes = { init, setStage, setData, setTodo, setBotItems, setHidden, hit, spotNear, addDefaults, get hidden() { return hidden; }, get todoShown() { return todoCard.shown !== false; } };
 })();

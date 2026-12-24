@@ -1,4 +1,4 @@
-const { app, BrowserWindow, screen, ipcMain, Tray, Menu, nativeImage, shell, Notification, dialog, globalShortcut, powerMonitor } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, Tray, Menu, nativeImage, shell, Notification, dialog, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -15,15 +15,12 @@ const psScripts = require('./ps-scripts');
 const notesStore = require('./notes-store');
 const editorWindow = require('./editor-window');
 const updater = require('./updater');
-const clipHistory = require('./clipboard-history');
-const shortcutsStore = require('./shortcuts-store');
-const palette = require('./palette-window');
 const noteWindows = require('./note-window');
 const settingsWindow = require('./settings-window');
 const makerWindow = require('./maker-window');
 const charPackage = require('./char-package');
-const askClaude = require('./ask');
 const orcaLink = require('./orca');
+const autostart = require('./autostart');
 
 const DEV = process.argv.includes('--dev');
 
@@ -326,11 +323,6 @@ function buildTrayMenu() {
     // 놓친 알림 — 트레이에 빨간 점이 있을 때 여기서 바로 목록을 연다
     { label: inboxUnread ? '🔔 놓친 알림 ' + inboxUnread + '개 보기' : '최근 알림 보기', click: () => win?.webContents.send('pet:command', 'inbox') },
     { type: 'separator' },
-    { label: ('빠른 메모  ' + hotkeyLabel('memo')).trim(), click: () => palette.open('memo') },
-    { label: ('클립보드 기록  ' + hotkeyLabel('clip')).trim(), click: () => palette.open('clip') },
-    { label: ('바로가기  ' + hotkeyLabel('links')).trim(), click: () => palette.open('links') },
-    { label: ('Claude 에게 물어보기  ' + hotkeyLabel('ask')).trim(), click: () => palette.open('ask') },
-    { type: 'separator' },
     { label: '할 일 추가…', click: () => win?.webContents.send('pet:command', 'todo:add') },
     { label: '지금 할 일 정리해줘', click: () => sendRecap('manual') },
     // 화면 공유 · 회의 때 — 캐릭터를 못 잡아도 여기서 숨길 수 있게
@@ -477,7 +469,8 @@ function watchTodo() {
 /** recap 보내기 — reason: 'scheduled' | 'manual' */
 /**
  * recap 보내기 — reason: 'scheduled' | 'manual'
- * 대상은 오늘 날짜의 안 끝낸 일 + 지난 날짜에서 밀린 일. 언젠가(백로그)는 개수만.
+ * 대상은 Orca 봇의 결정할 것(Needs you) · 기다리는 것 개수, 오늘 날짜의 안 끝낸 일 + 지난 날짜에서 밀린 일. 언젠가(백로그)는 개수만.
+ * 정각엔 결정할 것이나 남은 할 일이 있을 때만 말한다 (pet.js recap.on).
  */
 function sendRecap(reason) {
   refreshTodo();
@@ -486,9 +479,12 @@ function sendRecap(reason) {
     .map((x) => ({ text: x.text, date: x.date, due: x.due, category: x.category, late: x.date < today }));
   const todayAll = todo.items.filter((x) => x.date === today).length;
   const backlogOpen = todo.items.filter((x) => x.backlog && !x.done).length;
-  console.log('[todo] recap', reason, '남은', open.length, '언젠가', backlogOpen);
+  const bot = botItemsState();
+  const decide = bot.filter((x) => x.status === 'needs_you').map((x) => ({ bot: x.bot, title: x.title }));
+  const waiting = bot.filter((x) => x.status === 'waiting').length;
+  console.log('[todo] recap', reason, '남은', open.length, '언젠가', backlogOpen, '결정할 것', decide.length, '기다림', waiting);
   win?.webContents.send('pet:recap', {
-    reason, open, todayAll, backlogOpen, total: todo.items.length, doneToday: todoState().doneToday, now: Date.now(),
+    reason, open, todayAll, backlogOpen, decide, waiting, total: todo.items.length, doneToday: todoState().doneToday, now: Date.now(),
   });
 }
 
@@ -588,19 +584,17 @@ function startReminderLoop() {
  *
  *  SessionStart                → 세션 등록 (말 없음)
  *  UserPromptSubmit            → start       (일 시작 — 시각을 기억해 둔다)
- *  Stop                        → done        (CLAUDE_QUIET_SEC 보다 짧게 끝난 턴은 quick — 말 안 함)
+ *  Stop                        → done        (말 없음 — 일하는 수 · 메뉴 현황만)
  *  StopFailure                 → fail        (API 오류 등으로 끊김)
  *  Notification permission_prompt           → permission (허락 필요 — 커서 쪽으로 달려온다)
- *  Notification idle_prompt · agent_needs_input · elicitation_dialog → waiting
+ *  Notification idle_prompt · agent_needs_input · elicitation_dialog → waiting (말 없음)
  *  SessionEnd                  → 세션 목록에서 뺀다
- *
- * Stop 은 짧은 대답에도 매번 오므로, 사용자가 터미널을 보고 있을 법한 짧은 턴은 조용히 넘긴다.
+ * 캐릭터가 말하고 카드 · 토스트로 알리는 건 허락 필요 · 오류뿐이다 (pet.js claude.on).
  *
  * 터미널 창: 앱이 모르는 세션이면 응답에 needWindow 를 실어 보낸다 → 훅이 자기 조상 프로세스를
  * 따라 올라가 창(Windows Terminal · VS Code · 콘솔)을 찾아 /claude-window 로 알려 준다.
  * 세션마다 처음 한 번만이라 훅이 매번 느려지지 않는다.
  */
-const CLAUDE_QUIET_SEC = 20;
 /** @type {Map<string, {sid, project, cwd, state, at, turnStart, win}>} */
 const claudeSessions = new Map();
 const WAITING_TYPES = ['idle_prompt', 'agent_needs_input', 'elicitation_dialog', 'elicitation_url_dialog'];
@@ -631,7 +625,7 @@ function onClaudeEvent(ev, kind) {
         console.log('[claude] Orca 세션의', kindOut, '은 훅으로 알림:', project);
         toast('Orca · ' + project, kindOut === 'fail' ? '오류로 멈췄어 — 눌러서 Orca 로' : '허락이 필요해 — 눌러서 Orca 로', osid);
         win?.webContents.send('pet:claude', { kind: kindOut, sid: osid, project, source: 'Orca', agent: ORCA_AGENT_NAME[a.agent] || a.agent || '',
-          busy: busyCount(), quiet: !settings.load().speakOnClaude });
+          busy: busyCount() });
       }
       return null;
     }
@@ -673,7 +667,7 @@ function onClaudeEvent(ev, kind) {
     const sec = s.turnStart ? Math.round((Date.now() - s.turnStart) / 1000) : null;
     s.state = 'done';
     s.turnStart = 0;
-    out = { kind: sec != null && sec < CLAUDE_QUIET_SEC ? 'quick' : 'done', sec };
+    out = { kind: 'done', sec };
   } else if (name === 'StopFailure') {
     s.state = 'fail';
     s.turnStart = 0;
@@ -686,7 +680,6 @@ function onClaudeEvent(ev, kind) {
     else if (WAITING_TYPES.includes(t) || (!t && /waiting/i.test(msg))) { s.state = 'waiting'; out = { kind: 'waiting' }; }
   }
   if (out) {
-    if (!settings.load().speakOnClaude && out.kind !== 'start') out.quiet = true;
     if (out.kind === 'permission') toast('Claude · ' + (s.project || '세션'), '허락이 필요해 — 눌러서 터미널로', sid);
     else if (out.kind === 'fail') toast('Claude · ' + (s.project || '세션'), '오류로 멈췄어 — 눌러서 터미널로', sid);
     win?.webContents.send('pet:claude', { ...out, sid, project: s.project, busy: busyCount() });
@@ -748,27 +741,19 @@ function runFocusScript(args) {
  * Orca 의 에이전트 상태를 폴링해서 Claude 훅과 같은 알림 체계(pet:claude)로 보낸다.
  * 세션 id 는 'orca:<orcaSessionId>', 봇 아이템은 'orcaitem:<uid>' — 누르면 focusOrca 로 간다.
  *  working 으로        → start (조용히, 일하는 수만 센다)
- *  working → done      → done (20초 미만은 quick — 말 안 함)
+ *  → done · waiting    → done · waiting (말 없음 — 일하는 수 · 메뉴 현황만)
  *  → blocked           → permission (허락 필요 — 커서로 달려온다)
- *  → waiting           → waiting (입력 대기)
- *  봇 아이템 Needs you → needs (결정할 것 — 커서로 달려온다, 할 일 카드 "결정할 것")
- * 봇 홈 채팅(폴더 워크스페이스 · 이름이 봇 이름)은 설정 orcaBotHomes 로 끌 수 있다.
+ *  봇 아이템 Needs you → needs (결정할 것 — 커서로 달려온다)
+ * 할 일 카드에는 모든 봇의 열린 아이템(Needs you · 진행 중 · 기다림 · 계획)이 봇별로 보인다 (botItemsState).
  */
 const orcaOn = () => settings.load().orcaOn !== false;
 const orcaHookSkipped = new Set();          // 훅 알림을 생략한 Claude 세션 id (로그를 한 번만 남기려고)
-const orcaNeedsAt = new Map();              // 봇 채팅 id → Needs you 알림을 낸 시각 (같은 일을 두 번 알리지 않게)
-const orcaHookAlertAt = new Map();          // Orca 세션 id → 훅이 허락 요청을 알린 시각 (Orca 쪽 blocked · waiting 을 조용히)
+const orcaHookAlertAt = new Map();          // Orca 세션 id → 훅이 허락 요청을 알린 시각 (Orca 쪽 blocked 를 조용히)
 /** 시각을 적고, 쓸모가 끝난(3분 지난) 칸은 치운다 — 터미널 에이전트는 /clear 마다 새 id 라 쌓인다 */
 function markAt(map, id) { const now = Date.now(); for (const [k, t] of map) if (now - t > 3 * 60e3) map.delete(k); map.set(id, now); }
 const ORCA_AGENT_NAME = { claude: '클로드', codex: '코덱스', antigravity: '안티그래비티', gemini: '제미나이', opencode: 'OpenCode' };
 
-function orcaIsBotHome(a) {
-  if (a.kind !== 'chat' || !String(a.worktreeId || '').startsWith('folder:')) return false;
-  const bots = orca.bots;
-  return !bots.length || bots.some((b) => b.name === a.workspace);       // 봇 목록을 아직 모르면 폴더 채팅은 봇 홈으로 본다
-}
-const orcaVisible = (a) => settings.load().orcaBotHomes !== false || !orcaIsBotHome(a);
-const orcaBusy = () => (orcaOn() && orca.running ? orca.agents.filter((a) => a.state === 'working' && orcaVisible(a)).length : 0);
+const orcaBusy = () => (orcaOn() && orca.running ? orca.agents.filter((a) => a.state === 'working').length : 0);
 
 /** "워크스페이스 · 제목" — 봇 홈처럼 둘이 같으면 하나만 */
 function orcaProject(a) {
@@ -793,12 +778,11 @@ const orca = orcaLink.create({
       win?.webContents.send('pet:claude', { kind: busy ? 'start' : 'end', quiet: true, busy });
       return;
     }
-    const cfg = settings.load();
     for (const c of changes) {
       const a = c.agent;
       const sid = 'orca:' + a.orcaSessionId;
       console.log('[orca]', a.workspace || '', '·', a.title || '', ':', c.from || '(새로)', '→', c.to, c.sec != null ? c.sec + 's' : '');
-      if (c.to === 'gone' || !orcaVisible(a)) {
+      if (c.to === 'gone') {
         win?.webContents.send('pet:claude', { kind: 'end', sid, quiet: true, busy });
         continue;
       }
@@ -806,52 +790,48 @@ const orca = orcaLink.create({
       if (c.to === 'working') kind = 'start';
       else if (c.to === 'blocked') kind = 'permission';
       else if (c.to === 'waiting') kind = 'waiting';
-      else if (c.to === 'done') kind = c.from === 'working' && !(c.sec != null && c.sec < CLAUDE_QUIET_SEC) ? 'done' : 'quick';
+      else if (c.to === 'done') kind = 'done';
       if (!kind) continue;
       const out = { kind, sid, project: orcaProject(a), sec: c.sec, busy, source: 'Orca', agent: ORCA_AGENT_NAME[a.agent] || a.agent || '' };
-      // 봇이 방금 결정을 물었으면(Needs you 알림을 냈으면) 그 채팅의 끝남 · 대기는 조용히 — 같은 일이다
-      const needsAt = orcaNeedsAt.get(a.orcaSessionId) || 0;
-      if ((kind === 'done' || kind === 'waiting') && Date.now() - needsAt < 3 * 60e3) out.quiet = true;
-      // 훅이 먼저 허락 요청을 알렸으면(Orca 는 그걸 blocked 나 waiting 으로 늦게 보여 준다) 다시 울리지 않는다
+      // 훅이 먼저 허락 요청을 알렸으면(Orca 는 그걸 blocked 로 늦게 보여 준다) 다시 울리지 않는다
       const hookAt = orcaHookAlertAt.get(a.orcaSessionId) || 0;
-      if ((kind === 'permission' || kind === 'waiting') && Date.now() - hookAt < 30e3) {
+      if (kind === 'permission' && Date.now() - hookAt < 30e3) {
         win?.webContents.send('pet:claude', { kind: 'start', sid, quiet: true, busy });   // 일하는 수만
         continue;
       }
-      if (!cfg.speakOnClaude && kind !== 'start') out.quiet = true;
       if (kind === 'permission') toast('Orca · ' + out.project, '허락이 필요해 — 눌러서 Orca 로', sid);
       win?.webContents.send('pet:claude', out);
     }
   },
-  onNeeds(fresh, items) {
-    sendDecisions();
-    const cfg = settings.load();
+  onItems(fresh) {
+    sendBotItems();
     for (const it of fresh.slice(0, 3)) {
       console.log('[orca] Needs you:', it.bot, '#' + it.number, it.title);
       const sid = 'orcaitem:' + it.uid;
-      if (it.chatId) markAt(orcaNeedsAt, it.chatId);
       toast('Orca · ' + it.bot, '결정이 필요해 — ' + it.title, sid);
       win?.webContents.send('pet:claude', {
-        kind: 'needs', sid, project: it.bot, title: it.title, question: it.question, source: 'Orca',
-        supersede: it.chatId ? 'orca:' + it.chatId : '', busy: busyCount(), quiet: !cfg.speakOnClaude,
+        kind: 'needs', sid, project: it.bot, title: it.title, question: it.question, source: 'Orca', busy: busyCount(),
       });
     }
   },
 });
 
-/** 할 일 카드 "결정할 것" — 지금 Needs you 인 봇 아이템 */
-function decisionsState() {
+/** 할 일 카드의 봇 아이템 — 봇별로, 봇 안에서는 결정할 것 · 진행 중 · 기다림 · 계획 순 (끝나거나 취소되면 목록에서 빠진다) */
+const ITEM_RANK = { needs_you: 0, in_progress: 1, waiting: 2, planned: 3 };
+function botItemsState() {
   if (!orcaOn()) return [];
-  return orca.needs.map((x) => ({ sid: 'orcaitem:' + x.uid, bot: x.bot, number: x.number, title: x.title, question: x.question, at: x.at }));
+  return orca.items
+    .map((x) => ({ sid: 'orcaitem:' + x.uid, bot: x.bot, number: x.number, title: x.title, status: x.status, question: x.question, wait: x.wait, at: x.at }))
+    .sort((a, b) => a.bot.localeCompare(b.bot) || (ITEM_RANK[a.status] ?? 4) - (ITEM_RANK[b.status] ?? 4) || b.at - a.at);
 }
-const sendDecisions = () => win?.webContents.send('pet:decisions', decisionsState());
+const sendBotItems = () => win?.webContents.send('pet:botitems', botItemsState());
 
 /** 메뉴 "Claude 세션" 에 붙는 Orca 에이전트 — 손이 필요한 것 · 일하는 것 먼저 */
 function orcaSessionList() {
   if (!orcaOn() || !orca.running) return [];
   const now = Date.now();
   const RANK = { blocked: 0, waiting: 1, working: 2, done: 3 };
-  return orca.agents.filter(orcaVisible)
+  return orca.agents.slice()
     .sort((a, b) => (RANK[a.state] ?? 4) - (RANK[b.state] ?? 4) || (b.updatedAt || 0) - (a.updatedAt || 0))
     .map((a) => {
       const id = a.orcaSessionId;
@@ -871,7 +851,7 @@ function orcaSessionList() {
 async function focusOrca(sid) {
   let id = null;
   if (sid.startsWith('orcaitem:')) {
-    const it = orca.needs.find((x) => 'orcaitem:' + x.uid === sid);
+    const it = orca.items.find((x) => 'orcaitem:' + x.uid === sid);
     id = it && it.chatId;
   } else id = sid.slice(5);
   let how = 'window';
@@ -887,25 +867,21 @@ function applyOrca() {
   if (orcaOn()) orca.start();
   else {
     orca.stop();
-    sendDecisions();
+    sendBotItems();
     win?.webContents.send('pet:claude', { kind: 'end', quiet: true, busy: busyCount() });
   }
 }
 
 function orcaStatus() {
   const cfg = settings.load();
-  return { on: cfg.orcaOn !== false, botHomes: cfg.orcaBotHomes !== false, found: !!orcaLink.findOrca(), live: orca.healthy() };
+  return { on: cfg.orcaOn !== false, found: !!orcaLink.findOrca(), live: orca.healthy() };
 }
 
 function claudeStatus() {
   const cfg = settings.load();
   // 훅 스크립트가 PowerShell 이라 윈도우에서만 연결할 수 있다
-  if (!IS_WIN) return { available: false, connected: false, speak: cfg.speakOnClaude !== false, toast: cfg.toastOn !== false };
-  return {
-    ...claudeHooks.status({ scriptPath: claudeHookScript() }),
-    speak: cfg.speakOnClaude !== false,
-    toast: cfg.toastOn !== false,
-  };
+  if (!IS_WIN) return { available: false, connected: false, toast: cfg.toastOn !== false };
+  return { ...claudeHooks.status({ scriptPath: claudeHookScript() }), toast: cfg.toastOn !== false };
 }
 
 /**
@@ -1138,26 +1114,28 @@ function checkWhatsNew(hadSettings) {
   if (win && !win.webContents.isLoading()) show(); else win?.webContents.once('did-finish-load', show);
 }
 
-/** 업데이트로 새로 뜬 앱 — 옛 exe 정리, 자동 시작을 새 경로로, "업데이트했어" */
+/** 업데이트로 새로 뜬 앱 — 옛 exe 정리, "업데이트했어" (자동 시작은 켤 때마다 fixAutoStart 가 새 경로로 맞춘다) */
 function afterUpdate() {
   updater.cleanupOld(process.argv);
   const from = (process.argv.find((a) => a.startsWith('--updated-from=')) || '').split('=')[1];
-  const rep = process.argv.find((a) => a.startsWith('--replaced='));
-  if (rep && app.isPackaged && process.platform === 'win32') {
-    const old = rep.slice('--replaced='.length);
-    try {
-      if (app.getLoginItemSettings({ path: old }).openAtLogin) {
-        app.setLoginItemSettings({ openAtLogin: false, path: old });
-        app.setLoginItemSettings({ openAtLogin: true, path: loginExe() });
-      }
-    } catch { /* 없으면 그만 */ }
-  }
   if (from) {
     win?.webContents.once('did-finish-load', () => setTimeout(() => {
       win?.webContents.send('pet:say', { text: 'v' + from + ' → v' + app.getVersion() + ' 업데이트했어', source: 'DeskPet', level: 'update', ms: 8000 });
     }, 2500));
   }
 }
+/**
+ * 자동 시작이 켜져 있는데 등록된 exe 가 지금 exe 가 아니면 지금 exe 로 다시 건다 (src/autostart.js).
+ * 업데이트로 exe 이름이 바뀐 뒤 · exe 를 옮긴 뒤 처음 켤 때 고쳐진다. 개발 실행은 등록하지 않는다.
+ */
+function fixAutoStart() {
+  if (!IS_WIN || !app.isPackaged) return;
+  const exe = loginExe();
+  autostart.fix({ read: () => autostart.readRun(), write: (p) => app.setLoginItemSettings({ openAtLogin: true, path: p }), exe })
+    .then((r) => { if (r === 'fixed') console.log('[app] 자동 시작을 지금 exe 로 다시 걸었다:', exe); })
+    .catch((e) => console.error('[app] 자동 시작 확인 실패:', e.message));
+}
+
 function autoStartStatus() {
   if (!app.isPackaged) return { available: false, on: false };
   return { available: true, on: app.getLoginItemSettings({ path: loginExe() }).openAtLogin };
@@ -1291,6 +1269,8 @@ if (!app.requestSingleInstanceLock()) {
     notify.start(cfg.notifyPort, (msg) => {
       // Orca 안에서 돈 Gemini 훅 — Orca 현황이 그 세션을 보고 있으면 이미 알린다 (agy -p 처럼 목록에 안 뜨는 것 · 오류는 훅으로 — Orca 엔 오류 상태가 없다)
       if (msg.orca && msg.level !== 'fail' && orcaOn() && orca.owns(msg.orca)) { console.log('[notify] Orca 세션이라 생략:', msg.source || '', msg.text); return; }
+      // 알림은 손이 필요한 것만 — 끝남(Gemini 훅 · deskpet.ps1 run · watch 성공)은 로그만
+      if (msg.level === 'done') { console.log('[notify] 끝남이라 말 안 함:', msg.source || '', msg.text); return; }
       console.log('[notify] say:', msg.mood, msg.source || '', msg.text);
       if (msg.source && msg.level === 'fail') toast(msg.source + ' 실패', msg.text);
       win?.webContents.send('pet:say', msg);
@@ -1334,10 +1314,8 @@ if (!app.requestSingleInstanceLock()) {
 
     settings.onSave((patch) => { if (Object.keys(patch).some((k) => PREF_KEYS.includes(k))) settingsWindow.refresh(); });
     startReminderLoop();
-    startAsk();
-    clipHistory.start(app.getPath('userData'), () => !!settings.load().clipPaused);
-    registerHotkeys();
     afterUpdate();
+    fixAutoStart();
     checkWhatsNew(hadSettings);
     // 개발 옵션 --update-now: 확인 창 없이 바로 받아서 바꿔 끼운다 (업데이트 과정 시험용)
     if (process.argv.includes('--update-now')) {
@@ -1376,7 +1354,7 @@ ipcMain.handle('display:set', (_e, id) => {
 // ── 설정 · 리마인더 ─────────────────────────────────────────
 ipcMain.handle('settings:get', () => {
   const cfg = settings.load();
-  return { ...cfg, currentCharacter, sizes: SIZES, settingsPath: settings.FILE(), hotkeys: hotkeys() };
+  return { ...cfg, currentCharacter, sizes: SIZES, settingsPath: settings.FILE() };
 });
 ipcMain.handle('settings:setSize', (_e, value) => {
   settings.save({ sizeScale: value });
@@ -1436,13 +1414,9 @@ function claudeDisconnect() {
     return { ...claudeStatus(), error: e.message };
   }
 }
-ipcMain.handle('claude:setSpeak', (_e, v) => {
-  settings.save({ speakOnClaude: !!v });
-  return claudeStatus();
-});
 ipcMain.handle('claude:sessions', () => claudeSessionList());
 ipcMain.handle('claude:focus', (_e, sid) => focusClaudeSession(sid));
-ipcMain.handle('orca:decisions', () => decisionsState());
+ipcMain.handle('orca:items', () => botItemsState());
 ipcMain.handle('settings:setCursorMode', (_e, m) =>
   settings.save({ cursorMode: ['chase', 'flee'].includes(m) ? m : 'none' }));
 // ── 할 일 · recap ────────────────────────────────────────────
@@ -1558,8 +1532,8 @@ ipcMain.handle('update:check', () => checkUpdate(true));
  * fps: 'light' | 'normal' | 'smooth' (pet.js FPS_TIERS), gpu: 'auto' | 'on' | 'off' (다음에 켤 때)
  */
 const FPS_PRESETS = ['light', 'normal', 'smooth'];
-const PREF_KEYS = ['sizeScale', 'tone', 'chatter', 'cursorMode', 'display', 'recap', 'toastOn', 'speakOnClaude',
-  'clipPaused', 'hotkeys', 'fps', 'gpu', 'updateCheck', 'askModel', 'groundOffset', 'orcaOn', 'orcaBotHomes'];
+const PREF_KEYS = ['sizeScale', 'tone', 'chatter', 'cursorMode', 'display', 'recap', 'toastOn',
+  'fps', 'gpu', 'updateCheck', 'groundOffset', 'orcaOn'];
 
 function prefsState() {
   const cfg = settings.load();
@@ -1577,16 +1551,11 @@ function prefsState() {
     claude: claudeStatus(),
     gemini: geminiStatus(),
     orca: orcaStatus(),
-    hotkeys: hotkeys(),
-    hotkeyDefaults: HOTKEYS_DEFAULT,
-    hotkeyFailed: hotkeyFailed,
-    clipPaused: !!cfg.clipPaused,
     fps: FPS_PRESETS.includes(cfg.fps) ? cfg.fps : 'normal',
     gpu: ['on', 'off'].includes(cfg.gpu) ? cfg.gpu : 'auto',
     gpuNow: gpuOn,
     autoStart: autoStartStatus(),
     updateCheck: cfg.updateCheck !== false,
-    askModel: ['sonnet', 'haiku'].includes(cfg.askModel) ? cfg.askModel : '',
     groundOffset: Number(cfg.groundOffset) || 0,
     paths: { userData: app.getPath('userData') },
   };
@@ -1600,23 +1569,11 @@ function sendPetPrefs() {
     chatter: cfg.chatter !== false,
     cursorMode: cfg.cursorMode || 'none',
     fps: FPS_PRESETS.includes(cfg.fps) ? cfg.fps : 'normal',
-    hotkeys: hotkeys(),
   });
-}
-
-/** 단축키 문자열 다듬기 — 수식키 하나 이상 + 키 하나. 빈 문자열은 끄기 */
-function cleanAccel(acc) {
-  const s = String(acc || '').trim();
-  if (!s) return '';
-  const parts = s.split('+').map((x) => x.trim()).filter(Boolean);
-  const mods = parts.filter((x) => /^(CommandOrControl|Ctrl|Control|Alt|Shift|Super|Cmd|Command)$/i.test(x));
-  if (!mods.length || parts.length - mods.length !== 1) return null;
-  return parts.join('+');
 }
 
 ipcMain.handle('prefs:get', () => prefsState());
 ipcMain.handle('prefs:set', (_e, key, value) => {
-  const cfg = settings.load();
   switch (key) {
     case 'size':
       if (SIZES.some((s) => s.value === value) && value !== sizeScale()) { settings.save({ sizeScale: value }); win?.reload(); }
@@ -1639,29 +1596,15 @@ ipcMain.handle('prefs:set', (_e, key, value) => {
       break;
     }
     case 'toast': settings.save({ toastOn: !!value }); break;
-    case 'speak': settings.save({ speakOnClaude: !!value }); break;
     case 'orcaOn': settings.save({ orcaOn: !!value }); applyOrca(); break;
-    case 'orcaBotHomes': settings.save({ orcaBotHomes: !!value }); win?.webContents.send('pet:claude', { kind: 'end', quiet: true, busy: busyCount() }); break;
-    case 'clipPaused': settings.save({ clipPaused: !!value }); break;
     case 'gpu': settings.save({ gpu: ['on', 'off'].includes(value) ? value : 'auto' }); break;
     case 'updateCheck': settings.save({ updateCheck: !!value }); break;
-    case 'askModel': settings.save({ askModel: ['sonnet', 'haiku'].includes(value) ? value : '' }); break;
     case 'autoStart': if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!value, path: loginExe() }); break;
     case 'groundOffset': {
       const v = Math.round(Number(value)) || 0;
       const clamped = Math.max(-150, Math.min(200, v));
       settings.save({ groundOffset: clamped });
       win?.webContents.send('pet:stage', getStage());
-      break;
-    }
-    case 'hotkey': {
-      const tab = value && value.tab;
-      if (!(tab in HOTKEYS_DEFAULT)) break;
-      const acc = value.reset ? HOTKEYS_DEFAULT[tab] : cleanAccel(value.acc);
-      if (acc == null) break;
-      settings.save({ hotkeys: { ...(cfg.hotkeys || {}), [tab]: acc } });
-      registerHotkeys(true);
-      sendPetPrefs();
       break;
     }
     default:
@@ -1683,8 +1626,6 @@ ipcMain.handle('prefs:action', async (_e, name) => {
   else if (name === 'gemini-off') {
     geminiHooks.uninstall();
   }
-  else if (name === 'hk-pause') globalShortcut.unregisterAll();     // 단축키를 새로 누르는 동안은 지금 것이 가로채지 않게
-  else if (name === 'hk-resume') registerHotkeys(true);
   return { ...prefsState(), update: updateInfo ? updateInfo.version : null };
 });
 
@@ -1875,94 +1816,6 @@ function openSettings() {
   settingsWindow.open(targetDisplay());
 }
 ipcMain.handle('settings:open', () => { openSettings(); return true; });
-// ════════════════════════════════════════════════════════════
-//  빠른 메모 · 클립보드 기록 · 바로가기 (팔레트 창, 전역 단축키)
-// ════════════════════════════════════════════════════════════
-/**
- * 단축키는 설정 hotkeys 로 바꿀 수 있다. 다른 프로그램이 먼저 잡고 있으면 등록이 실패한다 → 로그 · 말풍선으로 알린다.
- * 클립보드 내용은 로그에 찍지 않는다.
- */
-const HOTKEYS_DEFAULT = {
-  memo: 'CommandOrControl+Alt+Space',
-  clip: 'CommandOrControl+Alt+V',
-  links: 'CommandOrControl+Alt+O',
-  ask: 'CommandOrControl+Alt+Q',
-};
-const hotkeys = () => ({ ...HOTKEYS_DEFAULT, ...(settings.load().hotkeys || {}) });
-const hotkeyLabel = (tab) => (hotkeys()[tab] || '').replace('CommandOrControl', IS_MAC ? 'Cmd' : 'Ctrl');
-const shortcutsFile = () => path.join(app.getPath('userData'), 'shortcuts.json');
-
-let hotkeyFailed = [];
-function registerHotkeys(quiet) {
-  globalShortcut.unregisterAll();
-  const failed = [];
-  for (const [tab, acc] of Object.entries(hotkeys())) {
-    if (!acc) continue;
-    let ok = false;
-    try { ok = globalShortcut.register(acc, () => palette.open(tab)); } catch { ok = false; }
-    if (!ok) failed.push(acc);
-  }
-  console.log('[tools] 단축키', JSON.stringify(hotkeys()), failed.length ? '— 등록 실패: ' + failed.join(', ') : '');
-  hotkeyFailed = failed;
-  if (failed.length && !quiet) {
-    win?.webContents.once('did-finish-load', () => setTimeout(() => win?.webContents.send('pet:say', {
-      text: '단축키 ' + failed.join(', ') + ' 는 다른 프로그램이 쓰고 있어서 못 잡았어 (메뉴에서 열 수는 있어)', ms: 8000, quiet: true,
-    }), 4000));
-  }
-}
-
-ipcMain.handle('palette:init', () => ({
-  tab: palette.initialTab(),
-  hotkeys: { memo: hotkeyLabel('memo'), clip: hotkeyLabel('clip'), links: hotkeyLabel('links'), ask: hotkeyLabel('ask') },
-  draft: loadMemoDraft(),
-}));
-ipcMain.on('palette:close', () => palette.close());
-ipcMain.handle('palette:open', (_e, tab) => palette.open(tab) && true);
-
-/**
- * 빠른 메모에 쓰던 글 — 저장하지 않고 닫아도 (팔레트는 밖을 누르면 닫힌다) 남겨 뒀다가 다시 열 때 돌려준다.
- * 저장하거나 지우기를 누르면 비운다. userData/memo-draft.json { text, target } — 앱을 껐다 켜도 남는다.
- */
-const memoDraftFile = () => path.join(app.getPath('userData'), 'memo-draft.json');
-let memoDraft = null;
-let memoDraftTimer = null;
-function loadMemoDraft() {
-  if (!memoDraft) {
-    try { memoDraft = JSON.parse(fs.readFileSync(memoDraftFile(), 'utf8')); } catch { memoDraft = null; }
-    if (!memoDraft || typeof memoDraft.text !== 'string') memoDraft = { text: '', target: 'today' };
-  }
-  return memoDraft;
-}
-function flushMemoDraft() {
-  if (!memoDraftTimer) return;
-  clearTimeout(memoDraftTimer);
-  memoDraftTimer = null;
-  try {
-    if (memoDraft.text.trim()) fs.writeFileSync(memoDraftFile(), JSON.stringify(memoDraft, null, 2), 'utf8');
-    else fs.rmSync(memoDraftFile(), { force: true });
-  } catch (e) { console.error('[tools] 쓰던 메모 못 남김:', e.message); }
-}
-ipcMain.on('memo:draft', (_e, d) => {
-  memoDraft = { text: String((d && d.text) || ''), target: ['today', 'backlog', 'note'].includes(d && d.target) ? d.target : 'today' };
-  clearTimeout(memoDraftTimer);
-  memoDraftTimer = setTimeout(flushMemoDraft, 500);       // 글자마다 쓰지 않게
-});
-
-// 빠른 메모 — 오늘 할 일 · 언젠가 · 스티커 메모
-ipcMain.handle('memo:save', (_e, m) => {
-  const text = String((m && m.text) || '');
-  if (!text.trim()) return { ok: false };
-  if (m.target === 'note') {
-    addNote({ text });
-  } else {
-    notesStore.add(todoFile(), m.target === 'backlog' ? { text, backlog: true } : { text, date: notesStore.ymd(new Date()) });
-    refreshTodo();
-  }
-  console.log('[tools] 빠른 메모 저장 →', m.target);
-  win?.webContents.send('pet:say', { text: m.target === 'note' ? '메모 붙여 뒀어' : m.target === 'backlog' ? '언젠가 목록에 적어 뒀어' : '오늘 할 일에 적어 뒀어', ms: 2200, quiet: true });
-  return { ok: true };
-});
-
 /**
  * 바깥에서 넣는 할 일 · 메모 (알림 서버 /todo · /note — 다른 Claude 세션, deskpet.ps1 todo · note)
  *   todo: { text, detail?, date?: today|tomorrow|오늘|내일|YYYY-MM-DD|MM-DD, backlog?, category?, due?: HH:MM|MM-DD [HH:MM]|YYYY-MM-DD [HH:MM], repeat? }
@@ -2016,82 +1869,6 @@ function addFromOutside(kind, p) {
   return { ok: true, where, title };
 }
 
-/**
- * 물어보기 (ask.js) — 묻기는 바로 돌아오고, 답은 기다렸다가 캐릭터 알림 카드로 (누르면 팔레트의 그 답).
- * 팔레트가 떠 있으면 ask:update 로 목록을 바로 고친다. 설정 askModel: '' 기본 | sonnet | haiku
- */
-function startAsk() {
-  askClaude.init(app.getPath('userData'), (l) => palette.window()?.webContents.send('ask:update', l));
-}
-ipcMain.handle('ask:list', () => askClaude.list());
-ipcMain.handle('ask:send', async (_e, q) => {
-  const model = settings.load().askModel || '';
-  const p = askClaude.ask(q, model);
-  // 실행 파일을 못 찾는 등 바로 끝나는 실패는 기다렸다가 돌려준다
-  const quick = await Promise.race([p, new Promise((r) => setTimeout(() => r(null), 400))]);
-  if (quick && !quick.ok && !quick.item) return { ok: false, error: quick.error, ...askClaude.list() };
-  p.then((r) => {
-    if (!r || !r.item) return;
-    const it = r.item;
-    const title = it.q.split('\n')[0].slice(0, 40);
-    const first = it.a.replace(/\s+/g, ' ').slice(0, 90);
-    win?.webContents.send('pet:say', {
-      text: (r.ok ? '답 왔어 — ' : '못 물어봤어 — ') + title, source: 'Claude 물어보기', level: r.ok ? 'done' : 'fail',
-      line: first, ask: it.id, mood: r.ok ? 'happy' : 'alert', ms: 12000,
-    });
-    const pw = palette.window();
-    if (!(pw && pw.isFocused())) toast(r.ok ? 'Claude 답이 왔어요' : 'Claude 에게 못 물어봤어요', title, null, () => palette.open('ask:' + it.id));
-  });
-  return { ok: true, ...askClaude.list() };
-});
-ipcMain.handle('ask:cancel', () => { askClaude.cancel(); return askClaude.list(); });
-ipcMain.handle('ask:remove', (_e, id) => askClaude.remove(id));
-ipcMain.handle('ask:clear', () => askClaude.clear());
-
-// 클립보드 기록
-ipcMain.handle('clip:read', () => clipHistory.read());          // Electron 44: 클립보드는 Promise
-ipcMain.handle('clip:list', () => clipHistory.list());
-ipcMain.handle('clip:copy', (_e, t) => clipHistory.copy(t));
-ipcMain.handle('clip:pin', (_e, t, on) => clipHistory.pin(t, on));
-ipcMain.handle('clip:remove', (_e, t) => clipHistory.remove(t));
-ipcMain.handle('clip:clear', () => clipHistory.clear());
-ipcMain.handle('clip:pause', (_e, v) => { settings.save({ clipPaused: !!v }); return clipHistory.list(); });
-
-// 바로가기
-const linksWithKind = () => shortcutsStore.load(shortcutsFile()).map((x) => ({ ...x, resolved: shortcutsStore.kindOf(x) }));
-ipcMain.handle('links:list', () => linksWithKind());
-ipcMain.handle('links:save', (_e, item) => { shortcutsStore.upsert(shortcutsFile(), item || {}); return linksWithKind(); });
-ipcMain.handle('links:remove', (_e, id) => { shortcutsStore.remove(shortcutsFile(), id); return linksWithKind(); });
-ipcMain.handle('links:move', (_e, id, dir) => { shortcutsStore.move(shortcutsFile(), id, dir); return linksWithKind(); });
-ipcMain.handle('links:open', async (_e, id) => {
-  const x = shortcutsStore.load(shortcutsFile()).find((s) => s.id === id);
-  if (!x) return { ok: false, error: '없는 바로가기' };
-  const kind = shortcutsStore.kindOf(x);
-  console.log('[tools] 바로가기 열기:', x.name, '(' + kind + ')');
-  try {
-    if (kind === 'url') await shell.openExternal(x.target);
-    else if (kind === 'path') {
-      const err = await shell.openPath(x.target.replace(/^"(.*)"$/, '$1'));
-      if (err) return { ok: false, error: err };
-    } else {
-      // 명령 — 셸로 실행하고 기다리지 않는다 (예: code "C:\work\DESK-PET", explorer, 배치 파일)
-      const { spawn } = require('child_process');
-      spawn(x.target, { shell: true, detached: true, stdio: 'ignore', windowsHide: true, cwd: require('os').homedir() }).unref();
-    }
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
-});
-ipcMain.handle('links:pick', async (_e, folder) => {
-  palette.hold(true);
-  try {
-    const r = await dialog.showOpenDialog(palette.window() || undefined, { properties: [folder ? 'openDirectory' : 'openFile'] });
-    return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
-  } finally {
-    palette.hold(false);
-  }
-});
 ipcMain.handle('autostart:get', () => autoStartStatus());
 ipcMain.handle('autostart:set', (_e, on) => {
   if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!on, path: loginExe() });
@@ -2161,4 +1938,4 @@ app.on('window-all-closed', () => app.quit());
 // GPU · 유틸리티 프로세스가 죽어도 로그에 남긴다 (클릭 먹통 추적용)
 app.on('child-process-gone', (_e, d) => console.error('[app] 하위 프로세스 종료:', d.type, d.reason, d.exitCode));
 
-app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch { /* 그만 */ } clipHistory.stop(); flushMemoDraft(); noteWindows.flush(); });
+app.on('will-quit', () => noteWindows.flush());

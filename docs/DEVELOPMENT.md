@@ -32,14 +32,14 @@ npx electron . --start=mode:knife     # 무장 모드로 계속 걷기
 npx electron . --start=hug            # 껴안기 바로 보기 (짝이 없으면 저장하지 않고 불러온다)
 npx electron . --start=talk           # 둘의 대화 바로 보기
 npx electron . --start=nightmare      # 원작처럼 연출 바로 보기 (nightmare · down · bloodcast · teleport)
-npx electron . --start=claude:done    # Claude 반응 바로 보기 (done · fail · permission · waiting)
+npx electron . --start=claude:fail    # Claude 반응 바로 보기 (fail · permission · needs — 말하는 건 이 셋뿐)
 npx electron . --start=recap          # 할 일 recap 바로 보기 (--start=todo:add 는 입력 창)
 node tools/measure.js                 # 무게 재기 — 메모리(프로세스별) · CPU% (--exe 경로 면 exe · 풀린 크기도), 결과 dist/measure/
 npx electron . --start=cursor:chase   # 커서 놀이 바로 보기 (chase · flee, 저장 안 함)
 npx electron . --character=kaltsit    # 특정 캐릭터로 실행
 npx electron . --shot=out.png,5000    # 창 내용만 PNG로 저장하고 종료
 npx electron . --hitbox               # 클릭 판정 영역을 화면에 표시
-npm test                              # 자동 시험 — 단위(test/*.test.js) + 격리한 앱 e2e (가짜 orca CLI, 임시 userData · 홈 · 빈 포트. 캐릭터 창이 10초쯤 뜬다)
+npm test                              # 자동 시험 — 단위(test/*.test.js, 자동 시작은 가짜 레지스트리) + 격리한 앱 e2e (가짜 orca CLI, 임시 userData · 홈 · 빈 포트. 캐릭터 창이 10초쯤 뜬다)
 ```
 
 `npm test` 는 실행 중인 앱 · 실제 `~/.claude` · `~/.gemini` · Orca 화면을 건드리지 않는다 (PR 마다 `.github/workflows/test.yml` 이 윈도우에서 돌린다).
@@ -62,14 +62,12 @@ src/
   notes-store.js           todo.md(일자별 · 분류 · 언젠가 · 반복 · 기한 · 설명) 읽고 쓰기 · 반복 만들기 · 한꺼번에 옮기기 · notes.json (electron 없이 시험 가능)
   editor-window.js         글 입력 창 (투명 창은 글자를 못 받아서 따로 띄운다) — preload-editor.js
   settings-window.js       설정 창 (renderer/settings.html · preload-settings.js) — main.js 의 prefs:get / prefs:set
-  ask.js                   물어보기 — 이 PC 의 Claude Code 를 claude -p 로 실행해 답 받기 (electron 없이 시험 가능)
   char-package.js          캐릭터 꾸러미(.deskpet) 묶기 · 검사 · 풀기 (electron 없이 시험 가능)
   maker-window.js          내 그림으로 캐릭터 만들기 창 (renderer/maker.html · preload-maker.js) — main.js 의 maker:* · chars:*
   note-window.js           스티커 메모 — 한 장이 창 하나, notes.json 읽고 쓰기 (renderer/note.html · preload-note.js).
                            창은 보이지 않는 어미 창(renderer/note-host.html · preload-note-host.js)이 window.open 으로 연다 — 프로세스 하나를 같이 쓰게
-  palette-window.js        도구 팔레트 창 — 빠른 메모 · 클립보드 기록 · 바로가기 (renderer/palette.html · preload-palette.js)
-  clipboard-history.js     클립보드 기록 (메모리에만, 📌 고정만 clipboard-pins.json) — Electron 44 는 클립보드가 Promise
-  shortcuts-store.js       바로가기 목록 shortcuts.json — 주소 · 경로 · 명령 종류 판별
+  autostart.js             자동 시작 바로잡기 — HKCU Run 값이 지금 exe 가 아니면 다시 건다 (electron 없이 시험 가능)
+  orca.js                  Orca CLI 폴링 — 에이전트 현황 · 봇 아이템 · 그 세션으로 (electron 없이 시험 가능, 간격은 머리 주석)
   updater.js               GitHub Releases 확인 · 받기 · sha256 확인 · 바꿔 끼우기 (윈도우 포터블 · 맥 .app)
   pmd.js                   불가사의 던전 스프라이트(SpriteCollab) 가져오기 — 레시피 → 캐릭터 폴더
   preload.js               contextBridge (petAPI)
@@ -77,10 +75,9 @@ src/
     index.html
     style.css              배경은 반드시 transparent
     pet.js                 상태머신 · 물리 · 마우스 · 렌더 루프 · 메뉴 · Claude 반응 · recap · 놓친 알림 · 커서 놀이
-    notes.js               화면 카드 — 할 일 카드(날짜별) · 스티커 메모 (끌기 · 크기 · 접기)
+    notes.js               화면 카드 — 할 일 카드(날짜별 · 맨 위에 Orca 봇 아이템) · 스티커 메모 (끌기 · 크기 · 접기)
     editor.html            입력 창 화면 (할 일: 날짜 · 언젠가 · 반복 · 분류 · 기한 / 메모: 색)
-    settings.html          설정 창 화면 — 캐릭터 · 할 일 알림 · 알림 · 도구(단축키) · 성능 · 일반
-    palette.html           도구 팔레트 화면 (탭 셋)
+    settings.html          설정 창 화면 — 캐릭터 · 할 일 알림 · 알림 · 성능 · 일반
     maker.html             캐릭터 만들기 — GIF 풀기(ImageDecoder) · 배경 지우기 · 자르기 · 좌우 뒤집은 줄 · 시트 만들기 · 미리보기
     character.js           자체 파츠 리그 — 파츠 정의 · 포즈 · IK · 그리기
     ui.js                  말풍선(대화 · 알림 카드) · 좌클릭 메뉴(접는 섹션)
@@ -399,6 +396,10 @@ main 에 푸시하면 끝이다 (`.github/workflows/release.yml`).
 
 - 쓰는 쪽에서 무슨 일이 일어나는지는 [README 의 업데이트](../README.md#업데이트)
 - 시험용: `DESKPET_UPDATE_FEED`(릴리스 목록 주소) · `DESKPET_USERDATA`(설정 폴더) 환경 변수, `--update-now`(확인 창 없이 바로 설치)
+- **자동 시작** — 새 exe 는 이름이 바뀐다 (`DeskPet-버전.exe`). 앱이 켤 때마다 HKCU Run 의 `com.chanyoze.deskpet` 값을 읽어,
+  있는데 지금 exe(`PORTABLE_EXECUTABLE_FILE`, 없으면 `execPath`)가 아니면 지금 exe 로 다시 건다 (`src/autostart.js` · main.js `fixAutoStart`).
+  `app.getLoginItemSettings({ path })` 는 경로가 다르면 빈 값을 돌려줘서 옛 등록을 못 본다 — 그래서 값을 직접 읽는다. 개발 실행은 하지 않는다.
+  **빌드한 exe 를 시험으로 켜면 오너 PC 의 Run 값이 그 exe 로 바뀐다** (자동 시작이 켜져 있으면) — exe 확인은 켜지 않고 하거나 끝나고 원래 exe 를 다시 켠다
 - **뒷정리** — 윈도우: 새 앱이 옛 exe 를 지운다 (`cleanupOld`). 받다 끊기면 `.part` 를 지운다. 맥: 바꿔 끼운 뒤 받은 zip · 푼 앱이 든 임시 폴더를 지운다.
   포터블 exe 가 실행할 때 푸는 `%TEMP%\<무작위>` (약 330MB) 는 정상 종료면 실행기가 지우지만, 강제 종료 · 전원 꺼짐이면 남는다 →
   앱이 켜지고 1분 뒤 지난 것을 지운다 (`cleanStalePortable` — 실행 중인 exe 는 쓰기로 못 열린다는 걸로 다른 DeskPet 이 쓰는 폴더는 건너뛴다)
@@ -471,17 +472,6 @@ curl -s -X POST http://127.0.0.1:45678/note -H "Content-Type: application/json; 
 - `deskpet.ps1 todo · note` 는 결과를 UTF-8 로 찍는다 (Git Bash · Claude Code 에서 한글이 안 깨지게). 앱이 꺼져 있으면 종료 코드 3
 - 다른 세션이 알게 하려면 전역 `~/.claude/CLAUDE.md` 에 명령 예시와 "안 되면 todo.md 직접 수정" 을 적어 둔다 (프로젝트별 메모리는 그 폴더 세션에서만 보인다)
 
-### 물어보기 (ask.js)
-
-팔레트 "물어보기" 탭 → `claude -p --output-format json --tools "" --no-session-persistence --settings {"disableAllHooks":true}`, 질문은 stdin.
-
-- 실행 파일은 `%APPDATA%\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe` → `~/.local/bin` → `where claude` 순으로 찾고
-  셸 없이 실행한다 (`.cmd` 를 셸로 돌리면 따옴표 · 한글 처리가 꼬인다)
-- `--bare` 는 훅까지 끄지만 API 키가 있어야 해서 안 쓴다. 훅은 `disableAllHooks` 로 꺼서 우리 앱이 이 실행을 "Claude 끝났어" 로 알리지 않는다
-- 한 번에 하나, 3분 넘으면 그만둔다. 묻기는 바로 돌아오고, 답은 `pet:say`(source "Claude 물어보기", `ask: id`) 카드 →
-  누르면 `palette.open('ask:<id>')` 로 그 답을 펼친다. 팔레트가 포커스가 없으면 윈도우 알림도
-- 기록은 `ask-history.json` 최근 30개, 질문 · 답 내용은 로그에 남기지 않는다. 모델은 설정 `askModel` ('' · sonnet · haiku)
-
 ### Claude Code 훅 동작 방식
 
 - 동작 방식: 훅 명령은 `powershell -File "%APPDATA%/deskpet/deskpet-claude-hook.ps1"` 한 줄이다.
@@ -493,8 +483,9 @@ curl -s -X POST http://127.0.0.1:45678/note -H "Content-Type: application/json; 
 - 다른 훅은 건드리지 않는다. 쓰기 전에 `settings.json.deskpet-bak` 으로 백업한다.
   명령에 `deskpet` 이 들어간 훅을 우리 것으로 보므로 예전 방식(`node .../deskpet/tools/say.js`)도 연결할 때 새 방식으로 바뀐다
 - 캐릭터마다 대사를 바꾸려면 `character.json` 에
-  `"claude": { "done": [...], "long": ["{m}분 걸렸어"], "sleepy": [...], "fail": [...], "permission": [...], "waiting": [...], "noWindow": [...] }`
-  (마리나 · 사마리는 레시피에 들어 있다)
+  `"claude": { "fail": [...], "permission": [...], "needs": [...], "noWindow": [...] }` (마리나 · 사마리는 레시피에 들어 있다.
+  레시피의 done · long · sleepy · waiting 은 v0.22 부터 쓰지 않는다 — 끝남 · 입력 대기는 말하지 않는다)
+- 알림 서버 `/say` 의 `level: "done"` (Gemini 훅 · `deskpet.ps1 run` · `watch` 성공)은 로그만 남기고 말하지 않는다. `fail` 과 level 없는 `say` 는 그대로
 
 ## 가볍게 — 측정
 
