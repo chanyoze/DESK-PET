@@ -35,8 +35,8 @@
 
 | 무엇 | 어디 |
 |---|---|
-| 폴러 (agent list · bot list · bot item list) · 그 세션으로 | `src/orca.js` |
-| 상태 → `pet:claude` (sid `orca:<id>` · `orcaitem:<uid>`) · 메뉴 목록 · 중복 생략 · 설정 `orcaOn` · `orcaBotHomes` | `src/main.js` "Orca 연동" 구역 |
+| 폴러 (agent list · bot list · bot item list — 봇당 열린 아이템 전부) · 그 세션으로 | `src/orca.js` |
+| 상태 → `pet:claude` (sid `orca:<id>` · `orcaitem:<uid>`) · 메뉴 목록 · 중복 생략 · 설정 `orcaOn` · 할 일 카드 봇 아이템(`botItemsState`) | `src/main.js` "Orca 연동" 구역 |
 | 훅 표식 — Claude 는 헤더 `X-Orca-Session` · `X-Orca-Pane` · `X-Orca-Terminal` · `X-Claude-Entry`, Gemini 는 `/say` 본문 `orca: { session, pane }` | `src/claude-hooks.js` · `src/gemini-hooks.js` · `src/notify-server.js` |
 | 자동 시험 `npm test` (가짜 CLI 단위 · 실제 훅 실행 · 격리 앱 e2e) | `test/` · DEVELOPMENT "개발용 옵션" |
 
@@ -259,7 +259,7 @@
 ```bash
 npm start                                   # 개발 실행
 npx electron . --start=hug | talk | teleport | nightmare | state:sit | clip:transform | mode:knife
-npx electron . --start=claude:done | fail | permission | waiting
+npx electron . --start=claude:fail | permission | needs
 npx electron . --shot=out.png,3000          # 창 내용만 PNG로 저장하고 종료
 npx electron . --trace                      # 상태 로그
 npm run dist                                # 공개 빌드 (에셋 없음)
